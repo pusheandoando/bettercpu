@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <utility>
+#include <optional>
 
 
 
@@ -18,8 +20,11 @@ struct SystemStateBackup {
     int vfs_cache_pressure;
     int dirty_ratio;
     int dirty_background_ratio;
+    std::optional<bool> turbo_enabled;
     std::vector<std::pair<std::string, std::string>> io_schedulers;
+    std::vector<std::pair<int, std::optional<int64_t>>> idle_resume_latencies_us;
 };
+
 
 class StateBackup {
 public:
@@ -28,6 +33,7 @@ public:
     std::optional<SystemStateBackup> load() const;
     bool exists() const;
     bool remove() const;
+
 private:
     std::string backup_file_path_;
 };

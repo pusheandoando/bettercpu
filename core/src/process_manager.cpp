@@ -1,14 +1,15 @@
 // core/src/process_manager.cpp
 #include "bettercpu/process_manager.hpp"
 
-#include <csignal>
 #include <chrono>
 #include <cctype>
 #include <thread>
-#include <dirent.h>
+#include <csignal>
 #include <fstream>
 #include <sstream>
+#include <dirent.h>
 #include <unistd.h>
+#include <exception>
 #include <algorithm>
 #include <unordered_map>
 
@@ -21,6 +22,7 @@ namespace {
 constexpr int kUtimeTokenIndex = 11;
 constexpr int kStimeTokenIndex = 12;
 }
+
 
 std::vector<pid_t> ProcessManager::list_pids() const {
     std::vector<pid_t> pids;
@@ -39,12 +41,20 @@ std::vector<pid_t> ProcessManager::list_pids() const {
             continue;
         }
 
-        pids.push_back(static_cast<pid_t>(std::stoi(name)));
+        try {
+            pids.push_back(static_cast<pid_t>(std::stoi(name)));
+        } catch (const std::exception&) {
+            continue;
+        }
     }
     closedir(proc_dir);
 
     return pids;
 }
+
+
+
+
 
 ProcessManager::ProcessTimes ProcessManager::read_process_times(pid_t pid) const {
     ProcessTimes times{};
@@ -64,6 +74,10 @@ ProcessManager::ProcessTimes ProcessManager::read_process_times(pid_t pid) const
         return times;
     }
 
+    if (name_end + 2 >= line.size()) {
+        return times;
+    }
+
     times.name = line.substr(name_start + 1, name_end - name_start - 1);
     std::istringstream remainder(line.substr(name_end + 2));
     std::string token;
@@ -72,11 +86,15 @@ ProcessManager::ProcessTimes ProcessManager::read_process_times(pid_t pid) const
     uint64_t stime = 0;
 
     while (remainder >> token) {
-        if (token_index == kUtimeTokenIndex) {
-            utime = std::stoull(token);
-        } else if (token_index == kStimeTokenIndex) {
-            stime = std::stoull(token);
-            break;
+        try {
+            if (token_index == kUtimeTokenIndex) {
+                utime = std::stoull(token);
+            } else if (token_index == kStimeTokenIndex) {
+                stime = std::stoull(token);
+                break;
+            }
+        } catch (const std::exception&) {
+            return times;
         }
 
         token_index++;
@@ -87,6 +105,7 @@ ProcessManager::ProcessTimes ProcessManager::read_process_times(pid_t pid) const
 
     return times;
 }
+
 
 std::vector<ProgramGroup> ProcessManager::collect_programs(int sample_interval_ms) const {
     std::vector<pid_t> pids = list_pids();
@@ -103,6 +122,11 @@ std::vector<ProgramGroup> ProcessManager::collect_programs(int sample_interval_m
     std::this_thread::sleep_for(std::chrono::milliseconds(sample_interval_ms));
 
     long ticks_per_second = sysconf(_SC_CLK_TCK);
+
+    if (ticks_per_second <= 0) {
+        ticks_per_second = 100;
+    }
+
     double elapsed_seconds = static_cast<double>(sample_interval_ms) / 1000.0;
     std::unordered_map<std::string, ProgramGroup> programs_by_name;
 
@@ -148,6 +172,7 @@ std::vector<ProgramGroup> ProcessManager::collect_programs(int sample_interval_m
     return programs;
 }
 
+
 bool ProcessManager::kill_program(const ProgramGroup& program) const {
     bool success = true;
 
@@ -157,6 +182,7 @@ bool ProcessManager::kill_program(const ProgramGroup& program) const {
 
     return success;
 }
+
 
 bool ProcessManager::kill_process(pid_t pid) const {
     return kill(pid, SIGTERM) == 0;

@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <sys/types.h>
 
 
 
@@ -16,17 +17,20 @@ struct ProcessSample {
     double cpu_percent;
 };
 
+
 struct ProgramGroup {
     std::string name;
     double total_cpu_percent;
     std::vector<ProcessSample> processes;
 };
 
+
 class ProcessManager {
 public:
     std::vector<ProgramGroup> collect_programs(int sample_interval_ms) const;
     bool kill_program(const ProgramGroup& program) const;
     bool kill_process(pid_t pid) const;
+
 private:
     struct ProcessTimes {
         std::string name;

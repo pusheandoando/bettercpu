@@ -17,6 +17,7 @@ enum class DiskKind {
     Unknown,
 };
 
+
 struct DiskStatsSample {
     std::string device_name;
     uint64_t read_sectors;
@@ -26,6 +27,7 @@ struct DiskStatsSample {
     uint64_t io_in_progress;
     uint64_t io_time_ms;
 };
+
 
 class IoStorage {
 public:

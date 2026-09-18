@@ -19,11 +19,13 @@ struct CpuCoreInfo {
     bool is_smt_sibling;
 };
 
+
 class Topology {
 public:
     std::vector<CpuCoreInfo> discover_cores() const;
     int online_cpu_count() const;
     bool has_hybrid_capacities(const std::vector<CpuCoreInfo>& cores) const;
+
 private:
     uint32_t read_cpu_capacity(int cpu_id) const;
     int read_core_id(int cpu_id) const;

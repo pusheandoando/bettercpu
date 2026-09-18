@@ -1,9 +1,12 @@
 // core/include/bettercpu/memguard.hpp
 #pragma once
 
+#include "bettercpu/pressure_stall.hpp"
+
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <sys/types.h>
 
 
 
@@ -16,17 +19,20 @@ struct MemoryPressure {
     double avg300;
 };
 
+
 struct ProcessMemoryUsage {
     pid_t pid;
     std::string comm;
     uint64_t rss_kb;
 };
 
+
 enum class MemoryPressureLevel {
     Healthy,
     Rising,
     Critical,
 };
+
 
 class MemGuard {
 public:
@@ -37,6 +43,11 @@ public:
     bool set_swappiness(int value) const;
     bool set_vfs_cache_pressure(int value) const;
     std::vector<ProcessMemoryUsage> top_memory_consumers(int limit) const;
+    bool is_protected_process(const ProcessMemoryUsage& usage) const;
     bool request_graceful_termination(pid_t pid) const;
+
+private:
+    int read_oom_score_adj(pid_t pid) const;
+    PressureStallInfo pressure_stall_info_;
 };
 }

@@ -25,6 +25,7 @@ uint32_t Topology::read_cpu_capacity(int cpu_id) const {
     return capacity;
 }
 
+
 int Topology::read_core_id(int cpu_id) const {
     std::string path = "/sys/devices/system/cpu/cpu" + std::to_string(cpu_id) + "/topology/core_id";
     std::ifstream core_file(path);
@@ -40,6 +41,7 @@ int Topology::read_core_id(int cpu_id) const {
     return core_id;
 }
 
+
 int Topology::read_package_id(int cpu_id) const {
     std::string path = "/sys/devices/system/cpu/cpu" + std::to_string(cpu_id) + "/topology/physical_package_id";
     std::ifstream package_file(path);
@@ -54,6 +56,7 @@ int Topology::read_package_id(int cpu_id) const {
     
     return package_id;
 }
+
 
 bool Topology::read_online_state(int cpu_id) const {
     if (cpu_id == 0) {
@@ -73,6 +76,7 @@ bool Topology::read_online_state(int cpu_id) const {
     
     return online_flag == 1;
 }
+
 
 std::vector<int> Topology::read_thread_siblings(int cpu_id) const {
     std::vector<int> siblings;
@@ -94,6 +98,7 @@ std::vector<int> Topology::read_thread_siblings(int cpu_id) const {
     
     return siblings;
 }
+
 
 std::vector<CpuCoreInfo> Topology::discover_cores() const {
     std::vector<CpuCoreInfo> cores;
@@ -134,6 +139,7 @@ std::vector<CpuCoreInfo> Topology::discover_cores() const {
     return cores;
 }
 
+
 int Topology::online_cpu_count() const {
     int count = 0;
     
@@ -145,6 +151,7 @@ int Topology::online_cpu_count() const {
     
     return count;
 }
+
 
 bool Topology::has_hybrid_capacities(const std::vector<CpuCoreInfo>& cores) const {
     if (cores.empty()) {

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <string>
+#include <sys/types.h>
 
 
 
@@ -16,7 +17,8 @@ public:
     bool remove_pid_file() const;
     pid_t read_pid() const;
     bool send_stop_signal() const;
-    bool daemonize() const;
+    bool wait_until_stopped(int timeout_ms) const;
+
 private:
     std::string pid_file_path_;
 };

@@ -38,6 +38,10 @@ std::vector<std::string> IoStorage::list_block_devices() const {
     return devices;
 }
 
+
+
+
+
 DiskKind IoStorage::detect_kind(const std::string& device_name) const {
     if (device_name.rfind("nvme", 0) == 0) {
         return DiskKind::Nvme;
@@ -54,6 +58,10 @@ DiskKind IoStorage::detect_kind(const std::string& device_name) const {
 
     return rotational_flag == 1 ? DiskKind::Hdd : DiskKind::SsdSata;
 }
+
+
+
+
 
 std::string IoStorage::current_scheduler(const std::string& device_name) const {
     std::ifstream file("/sys/block/" + device_name + "/queue/scheduler");
@@ -72,6 +80,7 @@ std::string IoStorage::current_scheduler(const std::string& device_name) const {
     return "";
 }
 
+
 bool IoStorage::set_scheduler(const std::string& device_name, const std::string& scheduler) const {
     std::ofstream file("/sys/block/" + device_name + "/queue/scheduler");
     
@@ -84,8 +93,13 @@ bool IoStorage::set_scheduler(const std::string& device_name, const std::string&
     return file.good();
 }
 
+
+
+
+
 DiskStatsSample IoStorage::read_diskstats(const std::string& device_name) const {
     DiskStatsSample sample{};
+
     sample.device_name = device_name;
     std::ifstream file("/proc/diskstats");
     
@@ -116,9 +130,7 @@ DiskStatsSample IoStorage::read_diskstats(const std::string& device_name) const 
         uint64_t io_in_progress;
         uint64_t io_time_ms;
         
-        stream >> reads_completed >> reads_merged >> read_sectors >> read_time_ms
-            >> writes_completed >> writes_merged >> write_sectors >> write_time_ms
-            >> io_in_progress >> io_time_ms;
+        stream >> reads_completed >> reads_merged >> read_sectors >> read_time_ms >> writes_completed >> writes_merged >> write_sectors >> write_time_ms >> io_in_progress >> io_time_ms;
         
         sample.reads_completed = reads_completed;
         sample.read_sectors = read_sectors;
@@ -132,6 +144,10 @@ DiskStatsSample IoStorage::read_diskstats(const std::string& device_name) const 
 
     return sample;
 }
+
+
+
+
 
 bool IoStorage::set_nvme_latency_target(const std::string& device_name, uint64_t read_lat_ns, uint64_t write_lat_ns) const {
     std::string base_path = "/sys/block/" + device_name + "/queue/iosched/";
@@ -148,6 +164,7 @@ bool IoStorage::set_nvme_latency_target(const std::string& device_name, uint64_t
     return read_file.good() && write_file.good();
 }
 
+
 int IoStorage::read_dirty_ratio() const {
     std::ifstream file("/proc/sys/vm/dirty_ratio");
     int ratio = 0;
@@ -158,6 +175,7 @@ int IoStorage::read_dirty_ratio() const {
     
     return ratio;
 }
+
 
 int IoStorage::read_dirty_background_ratio() const {
     std::ifstream file("/proc/sys/vm/dirty_background_ratio");
@@ -170,6 +188,7 @@ int IoStorage::read_dirty_background_ratio() const {
     return ratio;
 }
 
+
 bool IoStorage::set_dirty_ratio(int ratio) const {
     std::ofstream file("/proc/sys/vm/dirty_ratio");
     
@@ -181,6 +200,7 @@ bool IoStorage::set_dirty_ratio(int ratio) const {
     
     return file.good();
 }
+
 
 bool IoStorage::set_dirty_background_ratio(int ratio) const {
     std::ofstream file("/proc/sys/vm/dirty_background_ratio");
