@@ -18,10 +18,12 @@ bool PressureStallInfo::parse_named_average(const std::string& token, const std:
     }
 
     try {
-        value = std::stod(token.substr(prefix.size()));
+        std::string number = token.substr(prefix.size());
+        value = std::stod(number);
     } catch (const std::exception&) {
         return false;
     }
+
 
     return true;
 }
@@ -58,6 +60,7 @@ PressureAverages PressureStallInfo::read_resource(const std::string& path, const
         averages.valid = true;
         break;
     }
+
 
     return averages;
 }

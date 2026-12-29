@@ -15,6 +15,7 @@
 
 namespace bettercpu {
 struct SystemStateBackup {
+    std::string boot_id;
     std::vector<CpuFreqState> cpu_freq_states;
     int swappiness;
     int vfs_cache_pressure;
@@ -33,6 +34,7 @@ public:
     std::optional<SystemStateBackup> load() const;
     bool exists() const;
     bool remove() const;
+    static std::string current_boot_id();
 
 private:
     std::string backup_file_path_;

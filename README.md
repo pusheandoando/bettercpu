@@ -1,4 +1,4 @@
-# bettercpu (v1.0.2)
+# bettercpu (v1.0.3)
 Adaptive real-time tuning of CPU frequency scaling, thermal limits, I/O schedulers, and memory pressure on Linux systems. Written by Christian (@pusheandoando)
 
 
@@ -14,6 +14,9 @@ bettercpu runs as a background daemon that samples system state on a short inter
 
 ## How to use it
 bettercpu is controlled entirely through a single command with subcommands. Some subcommands change system-level settings and require root privileges, so they must be run with `sudo`.
+
+
+
 
 
 ### General options
@@ -52,31 +55,20 @@ Deletes every file that bettercpu created on the system, such as saved state and
 
 
 ### Managing running programs and processes
-The `p` command lists the programs and processes currently running on the system, grouped by program name and sorted by CPU usage from highest to lowest.
+Run `sudo bettercpu p` to open an interactive process manager. It takes no options.
 
-```
-sudo bettercpu p
-```
+- `Up` / `Down`, `PageUp` / `PageDown`, `Home` / `End`: move through the list.
+- `Enter`: open the focused process with its labeled details, full command line, the processes of its program and the kill actions.
+- `Kill this process`: terminates only the selected process.
+- `Kill the whole program`: terminates the main process of the program and all of its descendants.
+- `Tab`: sort by CPU, memory, PID or name. `r` reverses the order.
+- `/`: search by name, command line or PID while the list keeps updating. `Enter` keeps the filter, `Esc` clears it.
+- `w`: switch between fully wrapped command lines and one line per command.
+- `Esc`: go back, clear the filter, or quit when there is none. `q` quits from the list and `Ctrl+C` quits at any moment.
 
-Each program is shown with a temporary id in brackets, such as `[0]` or `[1]`, followed by its combined CPU usage. Underneath it, every process belonging to that program is listed with its own kill token, its pid, and its own CPU usage. Programs and their processes share a single column layout, so the whole listing stays aligned and readable in one pass.
+Every process has its own row. Long values wrap onto new lines, and on narrow terminals the command line is shown below its process. The main process of a program is the highest ancestor that runs the same executable as the selected one. `SIGTERM` is sent first and `SIGKILL` to whatever is still alive after three seconds.
 
-The kill token printed next to a process is exactly what `-k` expects: `0p1` refers to the process shown as `0p1` under program `[0]`. A plain program id such as `0` targets the whole program and every process in it.
-
-Additional options for `p`:
-
-- `bettercpu p -h` or `bettercpu p --help`: Shows help specific to the `p` command. This is the only `p` invocation that does not require root.
-- `sudo bettercpu p -l` or `sudo bettercpu p --list`: Lists all running programs and processes. This is the same as running `sudo bettercpu p` with no options.
-- `sudo bettercpu p -k <id>` or `sudo bettercpu p --kill <id>`: Terminates a program or process. Use a plain number like `0` to terminate an entire program and all of its processes, use the `NpM` format like `0p1` to terminate only that specific process, or pass the exact program or process name (such as `"kworker/11:0-mm_percpu_wq"`) as shown by `sudo bettercpu p -l`.
-- `sudo bettercpu p -r <a:b>` or `sudo bettercpu p --range <a:b>`: Limits the listing to only the programs whose id falls between `a` and `b`, inclusive. For example, `sudo bettercpu p -r 0:4` shows only programs `[0]` through `[4]`. The ids shown always match the ids from the full `sudo bettercpu p -l` listing.
-- `sudo bettercpu p -s <text>` or `sudo bettercpu p --search <text>`: Filters the listing to only the programs whose name contains `<text>`, case-insensitive. For example, `sudo bettercpu p -s "minecraft"` shows only programs whose name matches "minecraft". The ids shown always match the ids from the full `sudo bettercpu p -l` listing.
-
-
-### Live CPU monitor
-Run `sudo bettercpu monitor` to show a live-updating dashboard with the CPU model, architecture, core count, minimum and maximum frequency, cache size, and a health panel covering temperature, voltage, current frequency, thermal throttling activity, hardware error counts (via EDAC), frequency stability, and temperature trend, plus a composite health score. Below that, a per-core usage table with bars and the overall usage, frequency, and temperature are shown.
-
-Usage is measured over an explicit sampling window: the counters in `/proc/stat` are read, the refresh interval elapses, and the counters are read again, so the reported percentages always cover exactly the interval that was waited rather than an unknown span between two frames. Per-core rows are ordered by CPU id and drawn as bars, so a single-threaded load is immediately visible as one saturated core rather than a small change in an averaged number.
-
-Every temperature shown is read from CPU package sensors only; discrete GPU, NVMe and chipset sensors are excluded, so an idle CPU next to a warm GPU never reports as hot. A metric that is not exposed by the current hardware or kernel is shown as `N/A` rather than a guessed value. Press Ctrl+C to exit. This command works whether or not the bettercpu daemon is active, and always reflects real system state.
+The list refreshes every 1.5 seconds. Rows keep their order for a few seconds while you navigate so the focused row does not move under your fingers.
 
 
 
@@ -115,7 +107,7 @@ Expressing the power decision through the preference rather than through a frequ
 ### Thermal-aware frequency capping from CPU-only sensors
 bettercpu reduces `scaling_max_freq` incrementally when the CPU package crosses a passive trip threshold, restoring the ceiling once temperatures recover below a hysteresis point, and disables turbo entirely while the package stays critically hot. This mirrors the passive-cooling behavior of the kernel's built-in `step_wise` thermal governor, which throttles cooling devices such as cpufreq incrementally rather than in a single step, and reflects that turbo voltage dominates the thermal and electromigration aging of the part.
 
-The temperature is read only from sensors that belong to the CPU package: hwmon devices named `coretemp`, `k10temp`, `zenpower` or `cpu_thermal`, preferring the `Package id 0`, `Tctl` or `Tdie` label, and falling back to thermal zones typed `x86_pkg_temp` or `cpu-thermal`. This is an allowlist rather than a denylist, so a driver loaded later cannot widen it. An earlier revision read every `/sys/class/thermal/thermal_zone*` and took the maximum, which on any machine with a discrete GPU meant the GPU temperature could cap the CPU frequency and could be reported as the CPU temperature in the monitor. Frequency capping is now owned exclusively by the thermal policy: no other signal writes `scaling_max_freq`, because two policies tracking separate ceilings for the same sysfs attribute overwrite each other on every tick.
+The temperature is read only from sensors that belong to the CPU package: hwmon devices named `coretemp`, `k10temp`, `zenpower` or `cpu_thermal`, preferring the `Package id 0`, `Tctl` or `Tdie` label, and falling back to thermal zones typed `x86_pkg_temp` or `cpu-thermal`. This is an allowlist rather than a denylist, so a driver loaded later cannot widen it. An earlier revision read every `/sys/class/thermal/thermal_zone*` and took the maximum, which on any machine with a discrete GPU meant the GPU temperature could cap the CPU frequency. Frequency capping is now owned exclusively by the thermal policy: no other signal writes `scaling_max_freq`, because two policies tracking separate ceilings for the same sysfs attribute overwrite each other on every tick.
 
 - Linux Kernel Documentation, "Generic Thermal Sysfs driver How To": https://docs.kernel.org/driver-api/thermal/sysfs-api.html
 - Linux Kernel Documentation, "Power allocator governor tunables": https://docs.kernel.org/driver-api/thermal/power_allocator.html
@@ -137,13 +129,13 @@ When memory pressure stays severe across several consecutive ticks, bettercpu id
 
 
 ### VFS cache pressure and dirty page ratio tuning
-Under non-healthy memory pressure, bettercpu raises `vm.vfs_cache_pressure` and lowers `vm.dirty_ratio` and `vm.dirty_background_ratio` to fixed target values, causing the kernel to reclaim inode and dentry caches more aggressively and to start writeback sooner. The values are absolute targets applied once, and the baseline captured at start is restored as soon as pressure returns to healthy. An earlier revision incremented these sysctls on every tick while pressure stayed elevated, so cache pressure drifted upward without bound and the dentry and inode caches were discarded far more aggressively than intended, which made every subsequent application launch re-read metadata from disk.
+Under non-healthy memory pressure, bettercpu raises `vm.vfs_cache_pressure` by half and halves `vm.dirty_ratio` and `vm.dirty_background_ratio`, causing the kernel to reclaim inode and dentry caches more aggressively and to start writeback sooner. The targets are computed from the baseline and applied once, and the baseline captured at start is restored as soon as pressure returns to healthy. An earlier revision incremented these sysctls on every tick while pressure stayed elevated, so cache pressure drifted upward without bound and the dentry and inode caches were discarded far more aggressively than intended, which made every subsequent application launch re-read metadata from disk.
 
 - Linux Kernel Documentation, "Documentation for /proc/sys/vm/": https://docs.kernel.org/admin-guide/sysctl/vm.html
 
 
 ### I/O scheduler selection by device class
-On start, bettercpu inspects each block device's rotational flag and sets `none` for NVMe devices and `mq-deadline` for HDDs and SATA SSDs. This matches Red Hat's documented defaults: NVMe devices already reorder and queue requests internally, so an additional software scheduler mostly adds overhead, while rotational and SATA-attached devices benefit from the request merging and read-priority behavior that `mq-deadline` provides. The scheduler is a property of the device class rather than of the current load, so it is chosen once and left alone; switching it at runtime quiesces and drains the request queue on every change, which costs more than any scheduler choice gains.
+On start, bettercpu inspects each block device's rotational flag and sets `none` for NVMe devices, `mq-deadline` for SATA SSDs, and `bfq` (or `mq-deadline` when unavailable) for HDDs. This matches Red Hat's documented defaults: NVMe devices already reorder and queue requests internally, so an additional software scheduler mostly adds overhead, while rotational and SATA-attached devices benefit from the request merging and read-priority behavior that `mq-deadline` provides. The scheduler is a property of the device class rather than of the current load, so it is chosen once and left alone; switching it at runtime quiesces and drains the request queue on every change, which costs more than any scheduler choice gains.
 
 - Red Hat Enterprise Linux 9 Documentation, "Setting the disk scheduler": https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/monitoring_and_managing_system_status_and_performance/setting-the-disk-scheduler_monitoring-and-managing-system-status-and-performance
 - Red Hat Customer Portal, "Suggested I/O scheduler": https://access.redhat.com/solutions/5427
@@ -159,6 +151,18 @@ The `read_lat_nsec` and `write_lat_nsec` queue attributes belong to the kyber sc
 bettercpu reads `/sys/devices/system/cpu/cpu*/topology/` to determine core and package IDs, SMT sibling relationships, and per-core capacity, which lets it distinguish physical cores from SMT siblings and detect hybrid (performance/efficiency) core layouts before applying per-core policy. This follows the standard CPU topology sysfs layout exposed by the Linux kernel for all multi-core and hybrid systems.
 
 - Linux Kernel Documentation, "CPU Performance Scaling": https://docs.kernel.org/admin-guide/pm/cpufreq.html
+
+
+### Machine-derived calibration
+Values that depend on the hardware are read from the machine at start:
+
+- Thermal limits are percentages of the lowest critical trip point published by the CPU sensors (100 C is assumed only when none exists), and the frequency cut grows with the overshoot. The throttling floor is `base_frequency`, `amd_pstate_lowest_nonlinear_freq` or the middle of the hardware range.
+- The shallow idle limit is the median C-state exit latency of each core. Deep states hurt average and tail latency under latency sensitive load: AgilePkgC, https://arxiv.org/abs/2204.10466
+- Instructions per cycle are normalized against the peak observed on each core, and the backend stall counter is optional. Memory stalled code loses little performance at lower clocks: MemPower, https://arxiv.org/abs/2608.20734
+- I/O schedulers are chosen among the ones each device offers. Schedulers add significant overhead on NVMe: Ren et al., ICPE 2024, https://dl.acm.org/doi/10.1145/3629526.3645053
+- The daemon sleeps on a PSI trigger and wakes early on CPU stalls: https://docs.kernel.org/accounting/psi.html
+- On battery power the most aggressive energy preference is stepped down.
+- Memory reclaim targets are relative to the configured sysctl values, and a process is only terminated when less than 10% of RAM is available.
 
 
 ### State backup and restoration

@@ -1,6 +1,7 @@
 // core/src/topology.cpp
 #include "bettercpu/topology.hpp"
 
+#include <cctype>
 #include <fstream>
 #include <sstream>
 #include <dirent.h>
@@ -21,7 +22,8 @@ uint32_t Topology::read_cpu_capacity(int cpu_id) const {
     uint32_t capacity = 1024;
     
     capacity_file >> capacity;
-    
+
+
     return capacity;
 }
 
@@ -37,7 +39,8 @@ int Topology::read_core_id(int cpu_id) const {
     int core_id = -1;
     
     core_file >> core_id;
-    
+
+
     return core_id;
 }
 
@@ -53,7 +56,8 @@ int Topology::read_package_id(int cpu_id) const {
     int package_id = -1;
     
     package_file >> package_id;
-    
+
+
     return package_id;
 }
 
@@ -73,7 +77,8 @@ bool Topology::read_online_state(int cpu_id) const {
     int online_flag = 1;
     
     online_file >> online_flag;
-    
+
+
     return online_flag == 1;
 }
 
@@ -93,9 +98,11 @@ std::vector<int> Topology::read_thread_siblings(int cpu_id) const {
     std::string token;
     
     while (std::getline(stream, token, ',')) {
-        siblings.push_back(std::stoi(token));
+        int sibling_id = std::stoi(token);
+        siblings.push_back(sibling_id);
     }
-    
+
+
     return siblings;
 }
 
@@ -118,6 +125,7 @@ std::vector<CpuCoreInfo> Topology::discover_cores() const {
         }
         
         std::string suffix = name.substr(3);
+
         if (suffix.empty() || !std::isdigit(static_cast<unsigned char>(suffix[0]))) {
             continue;
         }
@@ -134,7 +142,9 @@ std::vector<CpuCoreInfo> Topology::discover_cores() const {
         info.is_smt_sibling = siblings.size() > 1 && siblings.front() != cpu_id;
         cores.push_back(info);
     }
+    
     closedir(dir);
+
 
     return cores;
 }
@@ -148,7 +158,8 @@ int Topology::online_cpu_count() const {
             count++;
         }
     }
-    
+
+
     return count;
 }
 
@@ -165,6 +176,7 @@ bool Topology::has_hybrid_capacities(const std::vector<CpuCoreInfo>& cores) cons
             return true;
         }
     }
+
     
     return false;
 }

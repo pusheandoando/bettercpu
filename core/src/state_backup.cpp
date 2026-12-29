@@ -1,6 +1,7 @@
 // core/src/state_backup.cpp
 #include "bettercpu/state_backup.hpp"
 
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <exception>
@@ -20,6 +21,7 @@ std::string optional_token(const std::optional<std::string>& value) {
         return kAbsentToken;
     }
 
+
     return value.value();
 }
 
@@ -29,7 +31,127 @@ std::string turbo_token(const std::optional<bool>& turbo_enabled) {
         return kAbsentToken;
     }
 
-    return turbo_enabled.value() ? "on" : "off";
+
+    if (turbo_enabled.value()) {
+        return "on";
+    }
+
+
+    return "off";
+}
+
+
+std::string text_token(const std::string& value) {
+    if (value.empty()) {
+        return kAbsentToken;
+    }
+
+
+    return value;
+}
+
+
+template <typename Number> std::string number_token(const std::optional<Number>& value) {
+    if (!value.has_value()) {
+        return kAbsentToken;
+    }
+
+
+    return std::to_string(value.value());
+}
+
+bool read_cpu_states(std::istream& file, SystemStateBackup& state) {
+    size_t cpu_state_count = 0;
+    file >> cpu_state_count;
+
+    for (size_t index = 0; index < cpu_state_count; index++) {
+        CpuFreqState cpu_state{};
+        std::string governor_token;
+        std::string epp_token;
+        std::string bias_token;
+        file >> cpu_state.cpu_id >> governor_token >> cpu_state.min_freq_khz >> cpu_state.max_freq_khz >> epp_token >> bias_token;
+
+        if (file.fail()) {
+            return false;
+        }
+
+        if (governor_token != kAbsentToken) {
+            cpu_state.governor = governor_token;
+        }
+
+        if (epp_token != kAbsentToken) {
+            cpu_state.epp_value = epp_token;
+        }
+
+        if (bias_token != kAbsentToken) {
+            try {
+                cpu_state.energy_perf_bias = std::stoi(bias_token);
+            } catch (const std::exception&) {
+                cpu_state.energy_perf_bias = std::nullopt;
+            }
+        }
+
+        state.cpu_freq_states.push_back(cpu_state);
+    }
+
+
+    return true;
+}
+
+
+bool read_io_schedulers(std::istream& file, SystemStateBackup& state) {
+    size_t io_scheduler_count = 0;
+    file >> io_scheduler_count;
+
+    for (size_t index = 0; index < io_scheduler_count; index++) {
+        std::string device_name;
+        std::string scheduler_name;
+        file >> device_name >> scheduler_name;
+
+        if (file.fail()) {
+            return false;
+        }
+
+        if (scheduler_name == kAbsentToken) {
+            scheduler_name.clear();
+        }
+
+        state.io_schedulers.emplace_back(device_name, scheduler_name);
+    }
+
+
+    return true;
+}
+
+
+bool read_idle_latencies(std::istream& file, SystemStateBackup& state) {
+    size_t idle_latency_count = 0;
+    file >> idle_latency_count;
+
+    for (size_t index = 0; index < idle_latency_count; index++) {
+        int cpu_id = 0;
+        std::string latency_token;
+        file >> cpu_id >> latency_token;
+
+        if (file.fail()) {
+            return false;
+        }
+
+        if (latency_token == kAbsentToken) {
+            state.idle_resume_latencies_us.emplace_back(cpu_id, std::nullopt);
+            continue;
+        }
+
+        try {
+            int64_t latency_us = std::stoll(latency_token);
+            state.idle_resume_latencies_us.emplace_back(cpu_id, latency_us);
+        } catch (const std::exception&) {
+            state.idle_resume_latencies_us.emplace_back(cpu_id, std::nullopt);
+        }
+    }
+
+
+    return true;
 }
 }
 
@@ -37,9 +159,7 @@ std::string turbo_token(const std::optional<bool>& turbo_enabled) {
 
 
 
-StateBackup::StateBackup(std::string backup_file_path)
-    : backup_file_path_(std::move(backup_file_path)) {
-}
+StateBackup::StateBackup(std::string backup_file_path): backup_file_path_(std::move(backup_file_path)) {}
 
 
 
@@ -62,11 +182,11 @@ bool StateBackup::save(const SystemStateBackup& state) const {
 
     for (const auto& cpu_state : state.cpu_freq_states) {
         file << cpu_state.cpu_id << " "
-            << (cpu_state.governor.empty() ? std::string(kAbsentToken) : cpu_state.governor) << " "
+            << text_token(cpu_state.governor) << " "
             << cpu_state.min_freq_khz << " "
             << cpu_state.max_freq_khz << " "
             << optional_token(cpu_state.epp_value) << " "
-            << (cpu_state.energy_perf_bias.has_value() ? std::to_string(cpu_state.energy_perf_bias.value()) : std::string(kAbsentToken))
+            << number_token(cpu_state.energy_perf_bias)
             << "\n";
     }
 
@@ -74,7 +194,7 @@ bool StateBackup::save(const SystemStateBackup& state) const {
 
     for (const auto& scheduler_entry : state.io_schedulers) {
         file << scheduler_entry.first << " "
-            << (scheduler_entry.second.empty() ? std::string(kAbsentToken) : scheduler_entry.second)
+            << text_token(scheduler_entry.second)
             << "\n";
     }
 
@@ -82,11 +202,24 @@ bool StateBackup::save(const SystemStateBackup& state) const {
 
     for (const auto& idle_entry : state.idle_resume_latencies_us) {
         file << idle_entry.first << " "
-            << (idle_entry.second.has_value() ? std::to_string(idle_entry.second.value()) : std::string(kAbsentToken))
+            << number_token(idle_entry.second)
             << "\n";
     }
 
+    file << current_boot_id() << "\n";
+
+
     return file.good();
+}
+
+
+std::string StateBackup::current_boot_id() {
+    std::ifstream file("/proc/sys/kernel/random/boot_id");
+    std::string boot_id;
+    file >> boot_id;
+
+
+    return boot_id;
 }
 
 
@@ -116,81 +249,21 @@ std::optional<SystemStateBackup> StateBackup::load() const {
         state.turbo_enabled = false;
     }
 
-    size_t cpu_state_count = 0;
-    file >> cpu_state_count;
-
-    for (size_t index = 0; index < cpu_state_count; index++) {
-        CpuFreqState cpu_state{};
-        std::string governor_token;
-        std::string epp_token;
-        std::string bias_token;
-        file >> cpu_state.cpu_id >> governor_token >> cpu_state.min_freq_khz >> cpu_state.max_freq_khz >> epp_token >> bias_token;
-
-        if (file.fail()) {
-            return std::nullopt;
-        }
-
-        if (governor_token != kAbsentToken) {
-            cpu_state.governor = governor_token;
-        }
-
-        if (epp_token != kAbsentToken) {
-            cpu_state.epp_value = epp_token;
-        }
-
-        if (bias_token != kAbsentToken) {
-            try {
-                cpu_state.energy_perf_bias = std::stoi(bias_token);
-            } catch (const std::exception&) {
-                cpu_state.energy_perf_bias = std::nullopt;
-            }
-        }
-
-        state.cpu_freq_states.push_back(cpu_state);
+    if (!read_cpu_states(file, state)) {
+        return std::nullopt;
     }
 
-    size_t io_scheduler_count = 0;
-    file >> io_scheduler_count;
-
-    for (size_t index = 0; index < io_scheduler_count; index++) {
-        std::string device_name;
-        std::string scheduler_name;
-        file >> device_name >> scheduler_name;
-
-        if (file.fail()) {
-            return std::nullopt;
-        }
-
-        if (scheduler_name == kAbsentToken) {
-            scheduler_name.clear();
-        }
-
-        state.io_schedulers.emplace_back(device_name, scheduler_name);
+    if (!read_io_schedulers(file, state)) {
+        return std::nullopt;
     }
 
-    size_t idle_latency_count = 0;
-    file >> idle_latency_count;
-
-    for (size_t index = 0; index < idle_latency_count; index++) {
-        int cpu_id = 0;
-        std::string latency_token;
-        file >> cpu_id >> latency_token;
-
-        if (file.fail()) {
-            return std::nullopt;
-        }
-
-        if (latency_token == kAbsentToken) {
-            state.idle_resume_latencies_us.emplace_back(cpu_id, std::nullopt);
-            continue;
-        }
-
-        try {
-            state.idle_resume_latencies_us.emplace_back(cpu_id, std::stoll(latency_token));
-        } catch (const std::exception&) {
-            state.idle_resume_latencies_us.emplace_back(cpu_id, std::nullopt);
-        }
+    if (!read_idle_latencies(file, state)) {
+        return std::nullopt;
     }
+
+    // Backups written before 1.0.3 end here and leave the boot id empty
+    file >> state.boot_id;
+
 
     return state;
 }
@@ -198,6 +271,7 @@ std::optional<SystemStateBackup> StateBackup::load() const {
 
 bool StateBackup::exists() const {
     std::ifstream file(backup_file_path_);
+
 
     return file.good();
 }

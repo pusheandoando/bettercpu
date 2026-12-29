@@ -1,10 +1,12 @@
 # .github/workflows/release_linux.yml
 name: Release Linux
 
+
 on:
   push:
     branches:
       - "v*"
+
 
 jobs:
   release:
@@ -12,11 +14,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+
       - name: Read version from VERSION
         id: read_version
         run: |
           VERSION=$(cat VERSION | tr -d '[:space:]')
           echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+
       - name: Verify branch matches version
         run: |
           BRANCH="${{ github.ref_name }}"
@@ -25,6 +31,8 @@ jobs:
             echo "Branch name '$BRANCH' does not match VERSION '$VERSION'"
             exit 1
           fi
+
+
       - name: Check if tag already exists
         id: check_tag
         run: |
@@ -34,6 +42,8 @@ jobs:
           else
             echo "exists=false" >> $GITHUB_OUTPUT
           fi
+
+
       - name: Install build dependencies
         if: steps.check_tag.outputs.exists == 'false'
         env:
@@ -42,16 +52,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake dpkg-dev git ca-certificates
+
+
       - name: Build Linux binary
         if: steps.check_tag.outputs.exists == 'false'
         run: |
           chmod +x scripts/linux/build.sh
           scripts/linux/build.sh
+
+
       - name: Build Debian package
         if: steps.check_tag.outputs.exists == 'false'
         run: |
           chmod +x scripts/linux/build_debian.sh
           scripts/linux/build_debian.sh
+
+
       - name: Create tag and GitHub Release
         if: steps.check_tag.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2

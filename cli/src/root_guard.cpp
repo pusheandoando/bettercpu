@@ -17,6 +17,7 @@ bool require_root() {
         return false;
     }
 
+
     return true;
 }
 }

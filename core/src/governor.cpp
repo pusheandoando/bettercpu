@@ -1,8 +1,8 @@
 // core/src/governor.cpp
 #include "bettercpu/governor.hpp"
+#include "bettercpu/sysfs_paths.hpp"
 
 #include <fstream>
-#include <sstream>
 
 
 
@@ -10,16 +10,6 @@
 
 namespace bettercpu {
 namespace {
-std::string cpufreq_path(int cpu_id, const std::string& file) {
-    return "/sys/devices/system/cpu/cpu" + std::to_string(cpu_id) + "/cpufreq/" + file;
-}
-
-
-std::string power_path(int cpu_id, const std::string& file) {
-    return "/sys/devices/system/cpu/cpu" + std::to_string(cpu_id) + "/power/" + file;
-}
-
-
 bool write_value(const std::string& path, const std::string& value) {
     std::ofstream out(path);
 
@@ -29,11 +19,13 @@ bool write_value(const std::string& path, const std::string& value) {
 
     out << value;
 
+
     return out.good();
 }
 
 
-uint64_t read_frequency_khz(const std::string& path) {
+uint64_t read_frequency_khz(int cpu_id, const std::string& attribute) {
+    std::string path = cpufreq_path(cpu_id, attribute);
     std::ifstream file(path);
     uint64_t freq_khz = 0;
 
@@ -41,46 +33,72 @@ uint64_t read_frequency_khz(const std::string& path) {
         file >> freq_khz;
     }
 
+
     return freq_khz;
 }
 }
 
 
 std::string Governor::current_governor(int cpu_id) const {
-    std::ifstream file(cpufreq_path(cpu_id, "scaling_governor"));
+    std::string path = cpufreq_path(cpu_id, "scaling_governor");
+    std::ifstream file(path);
     std::string governor_name;
 
     if (file.is_open()) {
         file >> governor_name;
     }
 
+
     return governor_name;
 }
 
 
 uint64_t Governor::current_max_freq_khz(int cpu_id) const {
-    return read_frequency_khz(cpufreq_path(cpu_id, "scaling_max_freq"));
+    return read_frequency_khz(cpu_id, "scaling_max_freq");
 }
 
 
 uint64_t Governor::current_min_freq_khz(int cpu_id) const {
-    return read_frequency_khz(cpufreq_path(cpu_id, "scaling_min_freq"));
+    return read_frequency_khz(cpu_id, "scaling_min_freq");
 }
 
 
 uint64_t Governor::hardware_max_freq_khz(int cpu_id) const {
-    return read_frequency_khz(cpufreq_path(cpu_id, "cpuinfo_max_freq"));
+    return read_frequency_khz(cpu_id, "cpuinfo_max_freq");
 }
 
 
 uint64_t Governor::hardware_min_freq_khz(int cpu_id) const {
-    return read_frequency_khz(cpufreq_path(cpu_id, "cpuinfo_min_freq"));
+    return read_frequency_khz(cpu_id, "cpuinfo_min_freq");
+}
+
+
+// base_frequency (intel_pstate) and lowest_nonlinear_freq (amd-pstate) mark where throttling further stops paying off
+uint64_t Governor::sustainable_floor_khz(int cpu_id) const {
+    uint64_t base_khz = read_frequency_khz(cpu_id, "base_frequency");
+
+    if (base_khz > 0) {
+        return base_khz;
+    }
+
+    uint64_t nonlinear_khz = read_frequency_khz(cpu_id, "amd_pstate_lowest_nonlinear_freq");
+
+    if (nonlinear_khz > 0) {
+        return nonlinear_khz;
+    }
+
+    uint64_t minimum_khz = hardware_min_freq_khz(cpu_id);
+    uint64_t maximum_khz = hardware_max_freq_khz(cpu_id);
+
+
+    return (minimum_khz + maximum_khz) / 2;
 }
 
 
 // The attribute holds a driver defined token such as balance_performance, not a number, so it is kept verbatim for both policy decisions and state restoration
 std::optional<std::string> Governor::current_epp(int cpu_id) const {
-    std::ifstream file(cpufreq_path(cpu_id, "energy_performance_preference"));
+    std::string path = cpufreq_path(cpu_id, "energy_performance_preference");
+    std::ifstream file(path);
 
     if (!file.is_open()) {
         return std::nullopt;
@@ -93,12 +111,14 @@ std::optional<std::string> Governor::current_epp(int cpu_id) const {
         return std::nullopt;
     }
 
+
     return epp_value;
 }
 
 
 std::optional<int> Governor::current_energy_perf_bias(int cpu_id) const {
-    std::ifstream file(power_path(cpu_id, "energy_perf_bias"));
+    std::string path = power_path(cpu_id, "energy_perf_bias");
+    std::ifstream file(path);
 
     if (!file.is_open()) {
         return std::nullopt;
@@ -111,32 +131,51 @@ std::optional<int> Governor::current_energy_perf_bias(int cpu_id) const {
         return std::nullopt;
     }
 
+
     return bias_value;
 }
 
 
 bool Governor::set_governor(int cpu_id, const std::string& governor) const {
-    return write_value(cpufreq_path(cpu_id, "scaling_governor"), governor);
+    std::string path = cpufreq_path(cpu_id, "scaling_governor");
+
+
+    return write_value(path, governor);
 }
 
 
 bool Governor::set_max_freq_khz(int cpu_id, uint64_t freq_khz) const {
-    return write_value(cpufreq_path(cpu_id, "scaling_max_freq"), std::to_string(freq_khz));
+    std::string path = cpufreq_path(cpu_id, "scaling_max_freq");
+    std::string value = std::to_string(freq_khz);
+
+
+    return write_value(path, value);
 }
 
 
 bool Governor::set_min_freq_khz(int cpu_id, uint64_t freq_khz) const {
-    return write_value(cpufreq_path(cpu_id, "scaling_min_freq"), std::to_string(freq_khz));
+    std::string path = cpufreq_path(cpu_id, "scaling_min_freq");
+    std::string value = std::to_string(freq_khz);
+
+
+    return write_value(path, value);
 }
 
 
 bool Governor::set_epp(int cpu_id, const std::string& epp_value) const {
-    return write_value(cpufreq_path(cpu_id, "energy_performance_preference"), epp_value);
+    std::string path = cpufreq_path(cpu_id, "energy_performance_preference");
+
+
+    return write_value(path, epp_value);
 }
 
 
 bool Governor::set_energy_perf_bias(int cpu_id, int bias_value) const {
-    return write_value(power_path(cpu_id, "energy_perf_bias"), std::to_string(bias_value));
+    std::string path = power_path(cpu_id, "energy_perf_bias");
+    std::string value = std::to_string(bias_value);
+
+
+    return write_value(path, value);
 }
 
 
@@ -151,6 +190,7 @@ CpuFreqState Governor::snapshot(int cpu_id) const {
     state.max_freq_khz = current_max_freq_khz(cpu_id);
     state.epp_value = current_epp(cpu_id);
     state.energy_perf_bias = current_energy_perf_bias(cpu_id);
+
 
     return state;
 }
@@ -183,6 +223,7 @@ bool Governor::restore(const CpuFreqState& state) const {
     if (state.energy_perf_bias.has_value()) {
         success &= set_energy_perf_bias(state.cpu_id, state.energy_perf_bias.value());
     }
+
 
     return success;
 }

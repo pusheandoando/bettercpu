@@ -34,10 +34,17 @@ enum class MemoryPressureLevel {
 };
 
 
+struct MemoryUsage {
+    uint64_t total_kb;
+    uint64_t available_kb;
+};
+
+
 class MemGuard {
 public:
     MemoryPressure read_memory_pressure() const;
     MemoryPressureLevel classify(const MemoryPressure& pressure) const;
+    MemoryUsage read_memory_usage() const;
     int read_swappiness() const;
     int read_vfs_cache_pressure() const;
     bool set_swappiness(int value) const;

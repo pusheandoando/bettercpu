@@ -40,10 +40,27 @@ bool CpuStatReader::parse_cpu_line(const std::string& line, std::string& label, 
     fields.nice = values[1];
     fields.system = values[2];
     fields.idle = values[3];
-    fields.iowait = values.size() > 4 ? values[4] : 0;
-    fields.irq = values.size() > 5 ? values[5] : 0;
-    fields.softirq = values.size() > 6 ? values[6] : 0;
-    fields.steal = values.size() > 7 ? values[7] : 0;
+    fields.iowait = 0;
+    fields.irq = 0;
+    fields.softirq = 0;
+    fields.steal = 0;
+
+    if (values.size() > 4) {
+        fields.iowait = values[4];
+    }
+
+    if (values.size() > 5) {
+        fields.irq = values[5];
+    }
+
+    if (values.size() > 6) {
+        fields.softirq = values[6];
+    }
+
+    if (values.size() > 7) {
+        fields.steal = values[7];
+    }
+
 
     return true;
 }
@@ -63,6 +80,7 @@ bool CpuStatReader::extract_cpu_index(const std::string& label, int& cpu_id) con
     }
 
     cpu_id = std::stoi(index_token);
+
 
     return true;
 }
@@ -109,6 +127,7 @@ CpuStatSnapshot CpuStatReader::read_snapshot() const {
         snapshot.per_cpu[cpu_id] = fields;
     }
 
+
     return snapshot;
 }
 
@@ -129,9 +148,14 @@ double CpuStatReader::delta_usage_percent(const CpuTimeFields& previous, const C
     uint64_t total_delta = current_total - previous_total;
     uint64_t previous_idle = previous.idle + previous.iowait;
     uint64_t current_idle = current.idle + current.iowait;
-    uint64_t idle_delta = current_idle >= previous_idle ? current_idle - previous_idle : 0;
+    uint64_t idle_delta = 0;
+
+    if (current_idle >= previous_idle) {
+        idle_delta = current_idle - previous_idle;
+    }
 
     double usage_ratio = 1.0 - (static_cast<double>(idle_delta) / static_cast<double>(total_delta));
+
 
     return std::clamp(usage_ratio * 100.0, 0.0, 100.0);
 }
@@ -149,9 +173,14 @@ double CpuStatReader::delta_priority_usage_percent(const CpuTimeFields& previous
     uint64_t total_delta = current_total - previous_total;
     uint64_t previous_busy = previous.user + previous.system + previous.irq + previous.softirq + previous.steal;
     uint64_t current_busy = current.user + current.system + current.irq + current.softirq + current.steal;
-    uint64_t busy_delta = current_busy >= previous_busy ? current_busy - previous_busy : 0;
+    uint64_t busy_delta = 0;
+
+    if (current_busy >= previous_busy) {
+        busy_delta = current_busy - previous_busy;
+    }
 
     double usage_ratio = static_cast<double>(busy_delta) / static_cast<double>(total_delta);
+
 
     return std::clamp(usage_ratio * 100.0, 0.0, 100.0);
 }

@@ -1,22 +1,28 @@
 // cli/src/process_view.cpp
 #include "process_view.hpp"
 
-#include "help_view.hpp"
+#include "key_reader.hpp"
+#include "process_list_model.hpp"
+#include "process_screen.hpp"
 #include "root_guard.hpp"
+#include "terminal_session.hpp"
+#include "value_format.hpp"
 
 #include "bettercpu/colors.hpp"
+#include "bettercpu/cpu_stat_reader.hpp"
+#include "bettercpu/memguard.hpp"
 #include "bettercpu/process_manager.hpp"
-#include "bettercpu/text_table.hpp"
+#include "bettercpu/process_terminator.hpp"
 
-#include <cctype>
+#include <chrono>
 #include <string>
-#include <vector>
-#include <iomanip>
-#include <sstream>
-#include <utility>
+#include <cstdlib>
 #include <iostream>
-#include <exception>
+#include <unistd.h>
+#include <termios.h>
 #include <algorithm>
+#include <exception>
+#include <functional>
 
 
 
@@ -24,427 +30,449 @@
 
 namespace bettercpu::cli {
 namespace {
-constexpr int kProcessSampleIntervalMs = 200;
-constexpr double kHighUsageThreshold = 80.0;
-constexpr double kModerateUsageThreshold = 25.0;
+using Clock = std::chrono::steady_clock;
+
+constexpr std::chrono::milliseconds kRefreshInterval(1500);
+constexpr std::chrono::milliseconds kOrderHold(3000);
+constexpr std::chrono::milliseconds kStatusDuration(5000);
 
 
-struct ProgramListingRange {
-    size_t start;
-    size_t end;
+constexpr int kInitialSampleMs = 200;
+constexpr size_t kDetailsScrollStep = 5;
+
+
+
+
+
+class ProcessTui {
+public:
+    explicit ProcessTui(TerminalSession& session): session_(session) {}
+
+
+    void run() {
+        process_manager_.collect_processes();
+        previous_cpu_ = cpu_stat_reader_.read_snapshot();
+        process_input(kInitialSampleMs);
+        refresh();
+
+        while (is_running()) {
+            if (Clock::now() >= next_refresh_) {
+                refresh();
+            }
+
+            render();
+            int timeout_ms = milliseconds_until_refresh();
+            process_input(timeout_ms);
+        }
+    }
+
+
+private:
+    bool is_running() const {
+        return !quit_ && !session_.quit_requested() && !key_reader_.input_closed();
+    }
+
+
+    void process_input(int timeout_ms) {
+        std::vector<KeyPress> keys = key_reader_.read_keys(timeout_ms);
+        handle_keys(keys);
+    }
+
+
+    int milliseconds_until_refresh() const {
+        auto time_left = next_refresh_ - Clock::now();
+        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(time_left);
+        long long remaining_ms = std::max<long long>(remaining.count(), 0);
+
+
+        return static_cast<int>(remaining_ms);
+    }
+
+
+    void refresh() {
+        bool keep_order = Clock::now() - last_navigation_ < kOrderHold;
+
+        std::vector<ProcessSample> processes = process_manager_.collect_processes();
+        model_.update(std::move(processes), keep_order);
+        refresh_summary();
+        refresh_details();
+
+        next_refresh_ = Clock::now() + kRefreshInterval;
+    }
+
+
+    void refresh_summary() {
+        CpuStatSnapshot current_cpu = cpu_stat_reader_.read_snapshot();
+        state_.summary.cpu_percent = cpu_stat_reader_.delta_usage_percent(previous_cpu_.aggregate, current_cpu.aggregate);
+        previous_cpu_ = current_cpu;
+
+        MemoryUsage memory = mem_guard_.read_memory_usage();
+        state_.summary.total_memory_kb = memory.total_kb;
+        state_.summary.used_memory_kb = memory.total_kb - memory.available_kb;
+
+        int sample_count = static_cast<int>(state_.summary.load_average.size());
+        getloadavg(state_.summary.load_average.data(), sample_count);
+    }
+
+
+    void refresh_details() {
+        if (!state_.details.has_value()) {
+            return;
+        }
+
+        DetailsState& details = state_.details.value();
+        const ProcessSample* current = model_.find(details.target.pid);
+
+        if (current == nullptr || current->start_ticks != details.target.start_ticks) {
+            std::string label = process_label(details.target);
+            close_details();
+            show_status(label + " has already exited", false);
+
+            return;
+        }
+
+        details.target = *current;
+        details.program = process_terminator_.find_program(*current);
+    }
+
+
+    void render() {
+        TerminalSize size = session_.size();
+
+        if (Clock::now() >= status_deadline_) {
+            state_.status = StatusMessage{};
+        }
+
+        std::vector<std::string> lines = build_screen(model_, state_, size);
+        session_.draw(lines);
+    }
+
+
+    void handle_keys(const std::vector<KeyPress>& keys) {
+        for (const auto& key : keys) {
+            switch (state_.mode) {
+                case InputMode::Browse:
+                    handle_browse_key(key);
+                    break;
+                case InputMode::Search:
+                    handle_search_key(key);
+                    break;
+                case InputMode::Details:
+                    handle_details_key(key);
+                    break;
+            }
+        }
+    }
+
+
+    bool handle_movement_key(const KeyPress& key) {
+        long long page_step = std::max<long long>(static_cast<long long>(state_.rows_on_page) - 1, 1);
+
+        switch (key.type) {
+            case KeyType::Up:
+                model_.move_focus(-1);
+                break;
+            case KeyType::Down:
+                model_.move_focus(1);
+                break;
+            case KeyType::PageUp:
+                model_.move_focus(-page_step);
+                break;
+            case KeyType::PageDown:
+                model_.move_focus(page_step);
+                break;
+            case KeyType::Home:
+                model_.move_to_first();
+                break;
+            case KeyType::End:
+                model_.move_to_last();
+                break;
+            default:
+                return false;
+        }
+
+        last_navigation_ = Clock::now();
+
+
+        return true;
+    }
+
+
+    void handle_browse_key(const KeyPress& key) {
+        if (handle_movement_key(key)) {
+            return;
+        }
+
+        switch (key.type) {
+            case KeyType::Enter:
+                open_details();
+                break;
+            case KeyType::Tab:
+                model_.cycle_sort_column();
+                break;
+            case KeyType::Escape:
+                if (model_.filter().empty()) {
+                    quit_ = true;
+                } else {
+                    model_.set_filter("");
+                }
+                break;
+            case KeyType::Character:
+                handle_command(key.character);
+                break;
+            default:
+                break;
+        }
+    }
+
+
+    void handle_command(char command) {
+        if (command == 'q') {
+            quit_ = true;
+        } else if (command == '/' || command == ':') {
+            state_.mode = InputMode::Search;
+        } else if (command == 'r') {
+            model_.reverse_sort_order();
+        } else if (command == 'w') {
+            state_.wraps_commands = !state_.wraps_commands;
+        }
+    }
+
+
+    void handle_search_key(const KeyPress& key) {
+        if (handle_movement_key(key)) {
+            return;
+        }
+
+        switch (key.type) {
+            case KeyType::Character:
+                append_search_character(key.character);
+                break;
+            case KeyType::Backspace:
+                erase_search_character();
+                break;
+            case KeyType::Enter:
+                state_.mode = InputMode::Browse;
+                break;
+            case KeyType::Escape:
+                close_search();
+                break;
+            default:
+                break;
+        }
+    }
+
+
+    void handle_details_key(const KeyPress& key) {
+        DetailsState& details = state_.details.value();
+
+        switch (key.type) {
+            case KeyType::Up:
+                details.selected = previous_action(details.selected);
+                break;
+            case KeyType::Down:
+                details.selected = next_action(details.selected);
+                break;
+            case KeyType::PageUp:
+                details.scroll_offset -= std::min(details.scroll_offset, kDetailsScrollStep);
+                break;
+            case KeyType::PageDown:
+                details.scroll_offset += kDetailsScrollStep;
+                break;
+            case KeyType::Enter:
+                confirm_action();
+                break;
+            case KeyType::Escape:
+                close_details();
+                break;
+            case KeyType::Character:
+                if (key.character == 'q') {
+                    close_details();
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+
+    void open_details() {
+        const ProcessSample* process = model_.focused();
+
+        if (process == nullptr) {
+            return;
+        }
+
+        DetailsState details{};
+        details.target = *process;
+        details.program = process_terminator_.find_program(*process);
+        state_.details = std::move(details);
+        state_.mode = InputMode::Details;
+    }
+
+
+    void close_details() {
+        state_.mode = InputMode::Browse;
+        state_.details.reset();
+    }
+
+
+    void confirm_action() {
+        const DetailsState details = state_.details.value();
+        close_details();
+
+        switch (details.selected) {
+            case ProcessAction::KillProcess:
+                kill_process(details.target);
+                break;
+            case ProcessAction::KillProgram:
+                kill_program(details.program);
+                break;
+            case ProcessAction::Cancel:
+                break;
+        }
+    }
+
+
+    void append_search_character(char character) {
+        std::string filter = model_.filter();
+        filter += character;
+        model_.set_filter(filter);
+    }
+
+
+    void erase_search_character() {
+        std::string filter = model_.filter();
+
+        if (filter.empty()) {
+            close_search();
+            return;
+        }
+
+        filter.pop_back();
+        model_.set_filter(filter);
+    }
+
+
+    void close_search() {
+        state_.mode = InputMode::Browse;
+        model_.set_filter("");
+    }
+
+
+    void show_status(const std::string& text, bool is_error) {
+        state_.status = StatusMessage{text, is_error};
+        status_deadline_ = Clock::now() + kStatusDuration;
+    }
+
+
+    std::string process_label(const ProcessSample& process) const {
+        return process.name + " (PID " + std::to_string(process.pid) + ")";
+    }
+
+
+    std::function<bool()> abort_check() const {
+        return [this]() {
+            return session_.quit_requested();
+        };
+    }
+
+
+    void kill_process(const ProcessSample& target) {
+        const std::string label = process_label(target);
+        announce_termination(label);
+        TerminationResult result = process_terminator_.terminate_process(target, abort_check());
+        report_termination(label, result);
+    }
+
+
+    void kill_program(const std::vector<ProcessReference>& program) {
+        if (program.empty()) {
+            show_status("This process is protected and cannot be killed", true);
+
+            return;
+        }
+
+        const std::string label = program.front().name + " (" + format_process_count(program.size()) + ")";
+        announce_termination(label);
+        TerminationResult result = process_terminator_.terminate_program(program, abort_check());
+        report_termination(label, result);
+    }
+
+
+    void announce_termination(const std::string& label) {
+        show_status("Closing " + label + "...", false);
+        render();
+    }
+
+
+    void report_termination(const std::string& label, TerminationResult result) {
+        switch (result) {
+            case TerminationResult::Terminated:
+                show_status("Closed " + label, false);
+                break;
+            case TerminationResult::Protected:
+                show_status(label + " is protected and cannot be killed", true);
+                break;
+            case TerminationResult::Interrupted:
+                show_status("Interrupted while closing " + label, true);
+                break;
+            case TerminationResult::Failed:
+            default:
+                show_status("Could not close " + label, true);
+                break;
+        }
+
+        // Keys typed while waiting must not act on whatever row is focused afterwards
+        tcflush(STDIN_FILENO, TCIFLUSH);
+        last_navigation_ = Clock::time_point{};
+        refresh();
+    }
+
+
+    TerminalSession& session_;
+    KeyReader key_reader_;
+    ProcessListModel model_;
+    ProcessManager process_manager_;
+    ProcessTerminator process_terminator_;
+    CpuStatReader cpu_stat_reader_;
+    MemGuard mem_guard_;
+    CpuStatSnapshot previous_cpu_{};
+    ScreenState state_{};
+
+    bool quit_ = false;
+
+    Clock::time_point next_refresh_{};
+    Clock::time_point last_navigation_{};
+    Clock::time_point status_deadline_{};
 };
-
-
-struct ProcessCommandOptions {
-    bool help_requested;
-    bool kill_requested;
-    bool range_requested;
-    bool search_requested;
-    std::string kill_token;
-    std::string range_token;
-    std::string search_text;
-};
-
-
-using IndexedProgram = std::pair<size_t, ProgramGroup>;
-
-
-std::string format_percent(double value) {
-    std::ostringstream stream;
-    stream << std::fixed << std::setprecision(1) << value << "%";
-
-    return stream.str();
-}
-
-
-std::string usage_color(double usage_percent) {
-    if (usage_percent >= kHighUsageThreshold) {
-        return CLR_LRED;
-    }
-
-    if (usage_percent >= kModerateUsageThreshold) {
-        return CLR_LYELLOW;
-    }
-
-    return CLR_LCYAN;
-}
-
-
-std::string to_lowercase(const std::string& text) {
-    std::string result = text;
-    std::transform(result.begin(), result.end(), result.begin(), [](unsigned char character) {
-        return static_cast<char>(std::tolower(character));
-    });
-
-    return result;
-}
-
-
-bool is_all_digits(const std::string& token) {
-    if (token.empty()) {
-        return false;
-    }
-
-    for (char character : token) {
-        if (!std::isdigit(static_cast<unsigned char>(character))) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-
-bool parse_program_id(const std::string& token, size_t& program_id) {
-    if (!is_all_digits(token)) {
-        return false;
-    }
-
-    try {
-        program_id = static_cast<size_t>(std::stoul(token));
-    } catch (const std::exception&) {
-        return false;
-    }
-
-    return true;
-}
-
-
-bool parse_process_id(const std::string& token, size_t& program_id, size_t& process_id) {
-    size_t separator_position = token.find('p');
-
-    if (separator_position == std::string::npos || separator_position == 0 || separator_position == token.size() - 1) {
-        return false;
-    }
-
-    std::string program_token = token.substr(0, separator_position);
-    std::string process_token = token.substr(separator_position + 1);
-
-    if (!is_all_digits(program_token) || !is_all_digits(process_token)) {
-        return false;
-    }
-
-    try {
-        program_id = static_cast<size_t>(std::stoul(program_token));
-        process_id = static_cast<size_t>(std::stoul(process_token));
-    } catch (const std::exception&) {
-        return false;
-    }
-
-    return true;
-}
-
-
-bool parse_listing_range(const std::string& token, ProgramListingRange& range) {
-    size_t separator_position = token.find(':');
-
-    if (separator_position == std::string::npos || separator_position == 0 || separator_position == token.size() - 1) {
-        return false;
-    }
-
-    std::string start_token = token.substr(0, separator_position);
-    std::string end_token = token.substr(separator_position + 1);
-
-    if (!is_all_digits(start_token) || !is_all_digits(end_token)) {
-        return false;
-    }
-
-    size_t start_value = 0;
-    size_t end_value = 0;
-
-    try {
-        start_value = static_cast<size_t>(std::stoul(start_token));
-        end_value = static_cast<size_t>(std::stoul(end_token));
-    } catch (const std::exception&) {
-        return false;
-    }
-
-    if (start_value > end_value) {
-        return false;
-    }
-
-    range.start = start_value;
-    range.end = end_value;
-
-    return true;
-}
-
-
-std::string process_kill_token(size_t program_id, size_t process_id) {
-    return std::to_string(program_id) + "p" + std::to_string(process_id);
-}
-
-
-std::vector<IndexedProgram> index_programs(std::vector<ProgramGroup> programs) {
-    std::vector<IndexedProgram> indexed_programs;
-
-    for (size_t program_index = 0; program_index < programs.size(); program_index++) {
-        indexed_programs.emplace_back(program_index, std::move(programs[program_index]));
-    }
-
-    return indexed_programs;
-}
-
-
-std::vector<IndexedProgram> filter_programs(std::vector<IndexedProgram> indexed_programs,
-    const ProgramListingRange* range, const std::string* search_filter) {
-    std::vector<IndexedProgram> filtered_programs;
-    std::string needle = search_filter != nullptr ? to_lowercase(*search_filter) : std::string();
-
-    for (auto& indexed_program : indexed_programs) {
-        size_t program_id = indexed_program.first;
-
-        if (range != nullptr && (program_id < range->start || program_id > range->end)) {
-            continue;
-        }
-
-        if (search_filter != nullptr && to_lowercase(indexed_program.second.name).find(needle) == std::string::npos) {
-            continue;
-        }
-
-        filtered_programs.push_back(std::move(indexed_program));
-    }
-
-    return filtered_programs;
 }
 
 
 
 
 
-// Program rows and process rows share one table so every column keeps a single width across the whole listing, which is what makes the nesting readable
-TextTable build_listing_table(const std::vector<IndexedProgram>& indexed_programs) {
-    std::vector<TableColumn> columns;
-    columns.push_back(TableColumn{"ID", ColumnAlignment::Left, 0});
-    columns.push_back(TableColumn{"NAME", ColumnAlignment::Left, 2});
-    columns.push_back(TableColumn{"PID", ColumnAlignment::Right, 2});
-    columns.push_back(TableColumn{"CPU%", ColumnAlignment::Right, 2});
-
-    TextTable table(std::move(columns));
-    bool is_first_program = true;
-
-    for (const auto& indexed_program : indexed_programs) {
-        if (!is_first_program) {
-            table.add_blank_row();
-        }
-
-        is_first_program = false;
-
-        size_t program_id = indexed_program.first;
-        const ProgramGroup& program = indexed_program.second;
-
-        table.add_row({
-            TableCell{"[" + std::to_string(program_id) + "]", CLR_LGREEN},
-            TableCell{program.name, CLR_LGREEN},
-            TableCell{"-", CLR_WHITE},
-            TableCell{format_percent(program.total_cpu_percent), usage_color(program.total_cpu_percent)},
-        });
-
-        for (size_t process_index = 0; process_index < program.processes.size(); process_index++) {
-            const ProcessSample& process = program.processes[process_index];
-
-            table.add_row({
-                TableCell{"  " + process_kill_token(program_id, process_index), CLR_CYAN},
-                TableCell{process.name, CLR_WHITE},
-                TableCell{std::to_string(process.pid), CLR_WHITE},
-                TableCell{format_percent(process.cpu_percent), usage_color(process.cpu_percent)},
-            });
-        }
-    }
-
-    return table;
-}
-
-
-void print_program_listing(const ProgramListingRange* range, const std::string* search_filter) {
-    ProcessManager process_manager;
-    std::vector<IndexedProgram> indexed_programs = filter_programs(
-        index_programs(process_manager.collect_programs(kProcessSampleIntervalMs)), range, search_filter);
-
-    if (indexed_programs.empty()) {
-        std::cout << CLR_YELLOW "[!!] no programs matched the requested filters\n" CLR_RESET;
-        return;
-    }
-
-    for (const auto& line : build_listing_table(indexed_programs).render()) {
-        std::cout << line << "\n";
-    }
-}
-
-
-bool resolve_target_by_name(const std::vector<ProgramGroup>& programs, const std::string& name_token,
-    size_t& program_id, size_t& process_id, bool& matched_program) {
-    for (size_t candidate_program_id = 0; candidate_program_id < programs.size(); candidate_program_id++) {
-        const ProgramGroup& program = programs[candidate_program_id];
-
-        if (program.name == name_token) {
-            program_id = candidate_program_id;
-            matched_program = true;
-            return true;
-        }
-
-        for (size_t candidate_process_id = 0; candidate_process_id < program.processes.size(); candidate_process_id++) {
-            if (program.processes[candidate_process_id].name == name_token) {
-                program_id = candidate_program_id;
-                process_id = candidate_process_id;
-                matched_program = false;
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
-
-int kill_program_by_id(const ProcessManager& process_manager, const std::vector<ProgramGroup>& programs, size_t program_id) {
-    if (program_id >= programs.size()) {
-        std::cerr << CLR_LRED "[!!] no program found with id '" << program_id << "'\n" CLR_RESET;
-        return 1;
-    }
-
-    if (!process_manager.kill_program(programs[program_id])) {
-        std::cerr << CLR_LRED "[!!] could not terminate every process of the requested program\n" CLR_RESET;
-        return 1;
-    }
-
-    std::cout << CLR_LGREEN "[OK] program terminated\n" CLR_RESET;
-
-    return 0;
-}
-
-
-int kill_process_by_id(const ProcessManager& process_manager, const std::vector<ProgramGroup>& programs,
-    size_t program_id, size_t process_id) {
-    if (program_id >= programs.size() || process_id >= programs[program_id].processes.size()) {
-        std::cerr << CLR_LRED "[!!] no process found with id '" << process_kill_token(program_id, process_id) << "'\n" CLR_RESET;
-        return 1;
-    }
-
-    if (!process_manager.kill_process(programs[program_id].processes[process_id].pid)) {
-        std::cerr << CLR_LRED "[!!] could not terminate the requested process\n" CLR_RESET;
-        return 1;
-    }
-
-    std::cout << CLR_LGREEN "[OK] process terminated\n" CLR_RESET;
-
-    return 0;
-}
-
-
-int run_kill_command(const std::string& id_token) {
-    ProcessManager process_manager;
-    std::vector<ProgramGroup> programs = process_manager.collect_programs(kProcessSampleIntervalMs);
-    size_t program_id = 0;
-    size_t process_id = 0;
-
-    if (parse_process_id(id_token, program_id, process_id)) {
-        return kill_process_by_id(process_manager, programs, program_id, process_id);
-    }
-
-    if (parse_program_id(id_token, program_id)) {
-        return kill_program_by_id(process_manager, programs, program_id);
-    }
-
-    bool matched_program = false;
-
-    if (resolve_target_by_name(programs, id_token, program_id, process_id, matched_program)) {
-        if (matched_program) {
-            return kill_program_by_id(process_manager, programs, program_id);
-        }
-
-        return kill_process_by_id(process_manager, programs, program_id, process_id);
-    }
-
-    std::cerr << CLR_LRED "[!!] invalid id '" << id_token << "', expected format N, NpM, or an exact process name\n" CLR_RESET;
-
-    return 1;
-}
-
-
-bool parse_command_options(int argc, char* argv[], ProcessCommandOptions& options) {
-    for (int argument_index = 2; argument_index < argc; argument_index++) {
-        std::string option(argv[argument_index]);
-
-        if (option == "-h" || option == "--help") {
-            options.help_requested = true;
-            continue;
-        }
-
-        if (option == "-l" || option == "--list") {
-            continue;
-        }
-
-        if (option == "-k" || option == "--kill") {
-            if (argument_index + 1 >= argc) {
-                std::cerr << CLR_LRED "[!!] missing id argument for " << option << "\n" CLR_RESET;
-                return false;
-            }
-
-            options.kill_requested = true;
-            options.kill_token = argv[++argument_index];
-            continue;
-        }
-
-        if (option == "-r" || option == "--range") {
-            if (argument_index + 1 >= argc) {
-                std::cerr << CLR_LRED "[!!] missing range argument for " << option << "\n" CLR_RESET;
-                return false;
-            }
-
-            options.range_requested = true;
-            options.range_token = argv[++argument_index];
-            continue;
-        }
-
-        if (option == "-s" || option == "--search") {
-            if (argument_index + 1 >= argc) {
-                std::cerr << CLR_LRED "[!!] missing search argument for " << option << "\n" CLR_RESET;
-                return false;
-            }
-
-            options.search_requested = true;
-            options.search_text = argv[++argument_index];
-            continue;
-        }
-
-        std::cerr << CLR_LRED "[!!] unknown option '" << option << "' for command 'p'\n" CLR_RESET;
-        return false;
-    }
-
-    return true;
-}
-}
-
-
-int run_process_command(int argc, char* argv[]) {
-    ProcessCommandOptions options{};
-
-    if (!parse_command_options(argc, argv, options)) {
-        return 1;
-    }
-
-    if (options.help_requested) {
-        print_process_help();
-        return 0;
-    }
-
+int run_process_command() {
     if (!require_root()) {
         return 1;
     }
 
-    if (options.kill_requested) {
-        return run_kill_command(options.kill_token);
-    }
+    // Catching here guarantees the stack unwinds, which is what restores the terminal
+    try {
+        TerminalSession session;
 
-    ProgramListingRange range{};
+        if (!session.is_active()) {
+            std::cerr << CLR_LRED "[!!] 'p' needs an interactive terminal\n" CLR_RESET;
+            return 1;
+        }
 
-    if (options.range_requested && !parse_listing_range(options.range_token, range)) {
-        std::cerr << CLR_LRED "[!!] invalid range '" << options.range_token << "', expected format START:END\n" CLR_RESET;
+        ProcessTui tui(session);
+        tui.run();
+    } catch (const std::exception& error) {
+        std::cerr << CLR_LRED "[!!] process view failed: " << error.what() << "\n" CLR_RESET;
         return 1;
     }
 
-    print_program_listing(options.range_requested ? &range : nullptr, options.search_requested ? &options.search_text : nullptr);
 
     return 0;
 }

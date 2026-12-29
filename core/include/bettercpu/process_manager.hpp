@@ -1,10 +1,13 @@
 // core/include/bettercpu/process_manager.hpp
 #pragma once
 
+#include <chrono>
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <optional>
 #include <sys/types.h>
+#include <unordered_map>
 
 
 
@@ -13,31 +16,33 @@
 namespace bettercpu {
 struct ProcessSample {
     pid_t pid;
+    pid_t parent_pid;
     std::string name;
+    std::string command;
+    std::string user;
+    char state;
+    bool is_kernel_thread;
+    uint64_t start_ticks;
+    uint64_t resident_kb;
     double cpu_percent;
-};
-
-
-struct ProgramGroup {
-    std::string name;
-    double total_cpu_percent;
-    std::vector<ProcessSample> processes;
 };
 
 
 class ProcessManager {
 public:
-    std::vector<ProgramGroup> collect_programs(int sample_interval_ms) const;
-    bool kill_program(const ProgramGroup& program) const;
-    bool kill_process(pid_t pid) const;
+    // CPU usage is measured against the previous call, so the first call reports zero for every process
+    std::vector<ProcessSample> collect_processes();
 
+    
 private:
-    struct ProcessTimes {
-        std::string name;
-        uint64_t total_ticks;
-        bool valid;
+    struct History {
+        uint64_t start_ticks;
+        std::optional<uint64_t> cpu_time_ns;
+        std::string command;
+        std::string user;
     };
-    std::vector<pid_t> list_pids() const;
-    ProcessTimes read_process_times(pid_t pid) const;
+
+    std::unordered_map<pid_t, History> history_;
+    std::chrono::steady_clock::time_point previous_sample_time_;
 };
 }

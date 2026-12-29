@@ -25,11 +25,12 @@ public:
     bool open_for_cpu(int cpu_id);
     void close();
     std::optional<PerformanceCounterSample> read_and_reset() const;
-    double compute_score(const PerformanceCounterSample& sample) const;
+    double compute_score(const PerformanceCounterSample& sample);
 
 private:
     int cycles_fd_;
     int instructions_fd_;
     int stalled_cycles_backend_fd_;
+    double peak_ipc_;
 };
 }

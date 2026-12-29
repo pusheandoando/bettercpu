@@ -1,5 +1,6 @@
 // core/src/cpu_scaling_driver.cpp
 #include "bettercpu/cpu_scaling_driver.hpp"
+#include "bettercpu/sysfs_paths.hpp"
 
 #include <fstream>
 #include <algorithm>
@@ -9,13 +10,6 @@
 
 
 namespace bettercpu {
-namespace {
-std::string cpufreq_path(int cpu_id, const std::string& attribute) {
-    return "/sys/devices/system/cpu/cpu" + std::to_string(cpu_id) + "/cpufreq/" + attribute;
-}
-}
-
-
 std::vector<std::string> CpuScalingDriver::read_tokens(const std::string& path) const {
     std::vector<std::string> tokens;
     std::ifstream file(path);
@@ -30,6 +24,7 @@ std::vector<std::string> CpuScalingDriver::read_tokens(const std::string& path) 
         tokens.push_back(token);
     }
 
+
     return tokens;
 }
 
@@ -40,28 +35,39 @@ bool CpuScalingDriver::contains_token(const std::vector<std::string>& tokens, co
 
 
 std::string CpuScalingDriver::driver_name(int cpu_id) const {
-    std::vector<std::string> tokens = read_tokens(cpufreq_path(cpu_id, "scaling_driver"));
+    std::string path = cpufreq_path(cpu_id, "scaling_driver");
+    std::vector<std::string> tokens = read_tokens(path);
 
     if (tokens.empty()) {
         return "";
     }
+
 
     return tokens.front();
 }
 
 
 std::vector<std::string> CpuScalingDriver::available_governors(int cpu_id) const {
-    return read_tokens(cpufreq_path(cpu_id, "scaling_available_governors"));
+    std::string path = cpufreq_path(cpu_id, "scaling_available_governors");
+
+
+    return read_tokens(path);
 }
 
 
 std::vector<std::string> CpuScalingDriver::available_energy_preferences(int cpu_id) const {
-    return read_tokens(cpufreq_path(cpu_id, "energy_performance_available_preferences"));
+    std::string path = cpufreq_path(cpu_id, "energy_performance_available_preferences");
+
+
+    return read_tokens(path);
 }
 
 
 bool CpuScalingDriver::supports_energy_preference(int cpu_id) const {
-    return !available_energy_preferences(cpu_id).empty();
+    std::vector<std::string> preferences = available_energy_preferences(cpu_id);
+
+
+    return !preferences.empty();
 }
 
 
@@ -88,6 +94,7 @@ std::string CpuScalingDriver::select_preferred_governor(int cpu_id) const {
     if (contains_token(governors, "conservative")) {
         return "conservative";
     }
+
 
     return "";
 }
@@ -120,6 +127,7 @@ std::string CpuScalingDriver::resolve_energy_preference(int cpu_id, EnergyPrefer
             return candidate;
         }
     }
+
 
     return "";
 }

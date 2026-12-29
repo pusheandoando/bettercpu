@@ -9,7 +9,9 @@
 #include "bettercpu/governor.hpp"
 #include "bettercpu/iostorage.hpp"
 #include "bettercpu/memguard.hpp"
+#include "bettercpu/power_source.hpp"
 #include "bettercpu/pressure_stall.hpp"
+#include "bettercpu/pressure_trigger.hpp"
 #include "bettercpu/topology.hpp"
 #include "bettercpu/turbo_control.hpp"
 
@@ -82,7 +84,9 @@ private:
     void terminate_largest_reclaimable_consumer();
     EnergyPreference target_preference_for_core(const CoreRuntimeSample& core, SystemActivityLevel activity_level) const;
     double sample_workload_elasticity(int cpu_id);
-    std::string preferred_scheduler_for_kind(DiskKind kind) const;
+    std::string preferred_scheduler_for_kind(DiskKind kind, const std::vector<std::string>& available_schedulers) const;
+    EnergyPreference limit_for_power_source(EnergyPreference preference, const CoreRuntimeSample& core) const;
+    void refresh_power_source();
     void set_governor_if_changed(int cpu_id, const std::string& governor_name);
     void set_energy_preference_if_changed(int cpu_id, EnergyPreference preference);
     void set_energy_perf_bias_if_changed(int cpu_id, EnergyPreference preference);
@@ -90,6 +94,14 @@ private:
     void set_idle_latency_if_changed(int cpu_id, int64_t latency_us);
     void set_turbo_if_changed(bool enabled);
     CpuThermal cpu_thermal_;
+    ThermalLimits thermal_limits_{};
+    PowerSource power_source_;
+    PressureTrigger cpu_stall_trigger_;
+    std::unordered_map<int, uint64_t> thermal_floor_khz_;
+    std::unordered_map<int, int64_t> shallow_latency_us_;
+    std::chrono::steady_clock::time_point power_check_deadline_{};
+    bool on_battery_ = false;
+    bool turbo_originally_enabled_ = false;
     Topology topology_;
     Governor governor_;
     CpuScalingDriver scaling_driver_;

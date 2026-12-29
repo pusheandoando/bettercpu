@@ -20,6 +20,7 @@ struct CpuIdleLatencyState {
 class CStateGuard {
 public:
     std::optional<int64_t> current_resume_latency_us(int cpu_id) const;
+    std::optional<int64_t> shallow_latency_limit_us(int cpu_id) const;
     bool set_resume_latency_us(int cpu_id, int64_t latency_us) const;
     bool allow_deepest_states(int cpu_id) const;
     bool restrict_to_shallow_states(int cpu_id, int64_t max_latency_us) const;

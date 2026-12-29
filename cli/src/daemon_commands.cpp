@@ -61,6 +61,7 @@ std::string executable_path() {
         return "/usr/bin/bettercpu";
     }
 
+
     return resolved_path.string();
 }
 
@@ -72,6 +73,7 @@ bool confirm_start() {
 
     std::string user_response;
     std::getline(std::cin, user_response);
+
 
     return user_response == "y" || user_response == "Y";
 }
@@ -90,7 +92,8 @@ SystemStateBackup capture_current_state(const Governor& governor, const MemGuard
             continue;
         }
 
-        state.cpu_freq_states.push_back(governor.snapshot(core.cpu_id));
+        CpuFreqState freq_state = governor.snapshot(core.cpu_id);
+        state.cpu_freq_states.push_back(freq_state);
         CpuIdleLatencyState idle_state = cstate_guard.snapshot(core.cpu_id);
         state.idle_resume_latencies_us.emplace_back(idle_state.cpu_id, idle_state.resume_latency_us);
     }
@@ -102,8 +105,10 @@ SystemStateBackup capture_current_state(const Governor& governor, const MemGuard
     state.turbo_enabled = turbo_control.is_enabled();
 
     for (const auto& device_name : io_storage.list_block_devices()) {
-        state.io_schedulers.emplace_back(device_name, io_storage.current_scheduler(device_name));
+        std::string scheduler_name = io_storage.current_scheduler(device_name);
+        state.io_schedulers.emplace_back(device_name, scheduler_name);
     }
+
 
     return state;
 }
@@ -155,7 +160,16 @@ int run_tuning_loop() {
     StateBackup state_backup(kBackupFilePath);
 
     // The unit restarts the daemon after any failure, so snapshotting again here would record the already tuned values as if they were the originals
-    if (!state_backup.exists()) {
+    // A snapshot from a previous boot is replaced because the kernel has reset every value since then
+    std::optional<SystemStateBackup> existing_state = state_backup.load();
+    bool needs_capture = !existing_state.has_value();
+
+    if (existing_state.has_value() && !existing_state->boot_id.empty()) {
+        std::string current_boot_id = StateBackup::current_boot_id();
+        needs_capture = existing_state->boot_id != current_boot_id;
+    }
+
+    if (needs_capture) {
         std::vector<CpuCoreInfo> cores = topology.discover_cores();
         SystemStateBackup captured_state = capture_current_state(governor, mem_guard, io_storage, cstate_guard, turbo_control, cores);
 
@@ -184,6 +198,7 @@ int run_tuning_loop() {
     }
 
     daemon_control.remove_pid_file();
+
 
     return 0;
 }
@@ -222,7 +237,9 @@ int run_start_command(bool skip_confirmation, bool run_in_foreground) {
     // systemd owns the process, so the unit is started instead of forking here and leaving systemd tracking a daemon it did not spawn
     SystemdPersistence persistence(kSystemdUnitFilePath);
 
-    if (!persistence.install_and_enable(executable_path())) {
+    std::string daemon_path = executable_path();
+
+    if (!persistence.install_and_enable(daemon_path)) {
         std::cerr << CLR_LRED "[!!] could not install the systemd service for boot persistence\n" CLR_RESET;
         return 1;
     }
@@ -233,6 +250,7 @@ int run_start_command(bool skip_confirmation, bool run_in_foreground) {
     }
 
     std::cout << CLR_LGREEN "[OK] daemon started, applying adaptive tuning\n" CLR_RESET;
+
 
     return 0;
 }
@@ -265,6 +283,7 @@ int run_stop_command() {
 
     std::cout << CLR_LGREEN "[OK] daemon stopped, original settings restored\n" CLR_RESET;
 
+
     return 0;
 }
 
@@ -277,11 +296,14 @@ int run_status_command() {
     DaemonControl daemon_control(kPidFilePath);
 
     if (daemon_control.is_running()) {
-        std::cout << CLR_LGREEN "[OK] active (pid " << daemon_control.read_pid() << ")\n" CLR_RESET;
+        pid_t daemon_pid = daemon_control.read_pid();
+        std::cout << CLR_LGREEN "[OK] active (pid " << daemon_pid << ")\n" CLR_RESET;
+
         return 0;
     }
 
     std::cout << CLR_LRED "[!!] inactive\n" CLR_RESET;
+
 
     return 1;
 }
@@ -315,6 +337,7 @@ int run_clean_command() {
     }
 
     std::cout << CLR_LGREEN "[OK] all generated files removed\n" CLR_RESET;
+
 
     return 0;
 }

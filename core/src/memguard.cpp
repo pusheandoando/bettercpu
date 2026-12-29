@@ -1,5 +1,6 @@
 // core/src/memguard.cpp
 #include "bettercpu/memguard.hpp"
+#include "bettercpu/string_utils.hpp"
 
 #include <array>
 #include <cctype>
@@ -45,29 +46,6 @@ constexpr std::array<const char*, 27> kProtectedProcessNames = {
     "bettercpu",
     "betterconn", // https://github.com/pusheandoando/betterconn
 };
-
-
-std::string to_lowercase(const std::string& text) {
-    std::string result = text;
-    std::transform(result.begin(), result.end(), result.begin(), [](unsigned char character) {
-        return static_cast<char>(std::tolower(character));
-    });
-
-    return result;
-}
-
-
-std::string trim(const std::string& text) {
-    size_t first = text.find_first_not_of(" \t\r\n");
-
-    if (first == std::string::npos) {
-        return "";
-    }
-
-    size_t last = text.find_last_not_of(" \t\r\n");
-
-    return text.substr(first, last - first + 1);
-}
 }
 
 
@@ -80,6 +58,7 @@ MemoryPressure MemGuard::read_memory_pressure() const {
     pressure.avg10 = averages.avg10;
     pressure.avg60 = averages.avg60;
     pressure.avg300 = averages.avg300;
+
 
     return pressure;
 }
@@ -94,11 +73,35 @@ MemoryPressureLevel MemGuard::classify(const MemoryPressure& pressure) const {
         return MemoryPressureLevel::Rising;
     }
 
+
     return MemoryPressureLevel::Healthy;
 }
 
 
 
+
+
+MemoryUsage MemGuard::read_memory_usage() const {
+    std::ifstream file("/proc/meminfo");
+    MemoryUsage usage{};
+    std::string line;
+
+    while (std::getline(file, line)) {
+        std::istringstream stream(line);
+        std::string key;
+        uint64_t value_kb = 0;
+        stream >> key >> value_kb;
+
+        if (key == "MemTotal:") {
+            usage.total_kb = value_kb;
+        } else if (key == "MemAvailable:") {
+            usage.available_kb = value_kb;
+        }
+    }
+
+
+    return usage;
+}
 
 
 int MemGuard::read_swappiness() const {
@@ -108,6 +111,7 @@ int MemGuard::read_swappiness() const {
     if (file.is_open()) {
         file >> value;
     }
+
 
     return value;
 }
@@ -120,6 +124,7 @@ int MemGuard::read_vfs_cache_pressure() const {
     if (file.is_open()) {
         file >> value;
     }
+
 
     return value;
 }
@@ -134,6 +139,7 @@ bool MemGuard::set_swappiness(int value) const {
 
     file << value;
 
+
     return file.good();
 }
 
@@ -146,6 +152,7 @@ bool MemGuard::set_vfs_cache_pressure(int value) const {
     }
 
     file << value;
+
 
     return file.good();
 }
@@ -175,7 +182,8 @@ std::vector<ProcessMemoryUsage> MemGuard::top_memory_consumers(int limit) const 
         }
 
         ProcessMemoryUsage usage{};
-        usage.pid = static_cast<pid_t>(std::stoi(name));
+        int process_id = std::stoi(name);
+        usage.pid = static_cast<pid_t>(process_id);
         usage.rss_kb = 0;
         std::string line;
         bool has_name = false;
@@ -183,10 +191,12 @@ std::vector<ProcessMemoryUsage> MemGuard::top_memory_consumers(int limit) const 
 
         while (std::getline(status_file, line)) {
             if (line.rfind("Name:", 0) == 0) {
-                usage.comm = trim(line.substr(5));
+                std::string raw_name = line.substr(5);
+                usage.comm = trim(raw_name);
                 has_name = true;
             } else if (line.rfind("VmRSS:", 0) == 0) {
-                std::istringstream stream(line.substr(6));
+                std::string raw_rss = line.substr(6);
+                std::istringstream stream(raw_rss);
                 stream >> usage.rss_kb;
                 has_rss = true;
             }
@@ -198,6 +208,7 @@ std::vector<ProcessMemoryUsage> MemGuard::top_memory_consumers(int limit) const 
 
         results.push_back(usage);
     }
+
     closedir(proc_dir);
 
     std::sort(results.begin(), results.end(), [](const ProcessMemoryUsage& a, const ProcessMemoryUsage& b) {
@@ -208,27 +219,26 @@ std::vector<ProcessMemoryUsage> MemGuard::top_memory_consumers(int limit) const 
         results.resize(static_cast<size_t>(limit));
     }
 
+
     return results;
 }
 
 
 int MemGuard::read_oom_score_adj(pid_t pid) const {
-    std::ifstream file("/proc/" + std::to_string(pid) + "/oom_score_adj");
+    std::string path = "/proc/" + std::to_string(pid) + "/oom_score_adj";
+    std::ifstream file(path);
     int value = 0;
 
     if (file.is_open()) {
         file >> value;
     }
 
+
     return value;
 }
 
 
-/*
-Reclaiming memory must never take down the session itself, so the init process,
-kernel threads, anything the administrator biased away from the OOM killer, and
-the pieces that own the graphical or remote session are all off limits
-*/
+// Reclaiming memory must never take down init, kernel threads, OOM protected processes or the owners of the graphical or remote session
 bool MemGuard::is_protected_process(const ProcessMemoryUsage& usage) const {
     if (usage.pid <= 1) {
         return true;
@@ -249,6 +259,7 @@ bool MemGuard::is_protected_process(const ProcessMemoryUsage& usage) const {
             return true;
         }
     }
+
 
     return false;
 }

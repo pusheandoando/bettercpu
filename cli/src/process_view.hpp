@@ -6,5 +6,5 @@
 
 
 namespace bettercpu::cli {
-int run_process_command(int argc, char* argv[]);
+int run_process_command();
 }

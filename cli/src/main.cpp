@@ -1,7 +1,6 @@
 // cli/src/main.cpp
 #include "daemon_commands.hpp"
 #include "help_view.hpp"
-#include "monitor_view.hpp"
 #include "process_view.hpp"
 #include "bettercpu/colors.hpp"
 
@@ -33,6 +32,7 @@ int run_start_with_arguments(int argc, char* argv[]) {
         std::cerr << CLR_LRED "[!!] unknown option '" << option << "' for command 'start'\n" CLR_RESET;
         return 1;
     }
+
 
     return bettercpu::cli::run_start_command(skip_confirmation, run_in_foreground);
 }
@@ -67,15 +67,18 @@ int main(int argc, char* argv[]) {
     if (command == "clean") {
         return bettercpu::cli::run_clean_command();
     }
-    if (command == "monitor") {
-        return bettercpu::cli::run_monitor_command();
-    }
     if (command == "p") {
-        return bettercpu::cli::run_process_command(argc, argv);
+        if (argc > 2) {
+            std::cerr << CLR_LRED "[!!] command 'p' takes no options\n" CLR_RESET;
+            return 1;
+        }
+
+        return bettercpu::cli::run_process_command();
     }
 
     std::cerr << CLR_LRED "[!!] unknown command '" << command << "'\n" CLR_RESET;
     bettercpu::cli::print_help();
+
 
     return 1;
 }

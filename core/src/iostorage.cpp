@@ -33,8 +33,10 @@ std::vector<std::string> IoStorage::list_block_devices() const {
         
         devices.push_back(name);
     }
+
     closedir(dir);
-    
+
+
     return devices;
 }
 
@@ -56,7 +58,13 @@ DiskKind IoStorage::detect_kind(const std::string& device_name) const {
     int rotational_flag = 0;
     rotational_file >> rotational_flag;
 
-    return rotational_flag == 1 ? DiskKind::Hdd : DiskKind::SsdSata;
+
+    if (rotational_flag == 1) {
+        return DiskKind::Hdd;
+    }
+
+
+    return DiskKind::SsdSata;
 }
 
 
@@ -77,7 +85,26 @@ std::string IoStorage::current_scheduler(const std::string& device_name) const {
         }
     }
 
+
     return "";
+}
+
+
+std::vector<std::string> IoStorage::available_schedulers(const std::string& device_name) const {
+    std::ifstream file("/sys/block/" + device_name + "/queue/scheduler");
+    std::vector<std::string> schedulers;
+    std::string token;
+
+    while (file >> token) {
+        if (token.size() > 2 && token.front() == '[') {
+            token = token.substr(1, token.size() - 2);
+        }
+
+        schedulers.push_back(token);
+    }
+
+
+    return schedulers;
 }
 
 
@@ -89,7 +116,8 @@ bool IoStorage::set_scheduler(const std::string& device_name, const std::string&
     }
 
     file << scheduler;
-    
+
+
     return file.good();
 }
 
@@ -142,6 +170,7 @@ DiskStatsSample IoStorage::read_diskstats(const std::string& device_name) const 
         break;
     }
 
+
     return sample;
 }
 
@@ -160,7 +189,8 @@ bool IoStorage::set_nvme_latency_target(const std::string& device_name, uint64_t
     
     read_file << read_lat_ns;
     write_file << write_lat_ns;
-    
+
+
     return read_file.good() && write_file.good();
 }
 
@@ -172,7 +202,8 @@ int IoStorage::read_dirty_ratio() const {
     if (file.is_open()) {
         file >> ratio;
     }
-    
+
+
     return ratio;
 }
 
@@ -184,7 +215,8 @@ int IoStorage::read_dirty_background_ratio() const {
     if (file.is_open()) {
         file >> ratio;
     }
-    
+
+
     return ratio;
 }
 
@@ -197,7 +229,8 @@ bool IoStorage::set_dirty_ratio(int ratio) const {
     }
     
     file << ratio;
-    
+
+
     return file.good();
 }
 
@@ -210,7 +243,8 @@ bool IoStorage::set_dirty_background_ratio(int ratio) const {
     }
     
     file << ratio;
-    
+
+
     return file.good();
 }
 }

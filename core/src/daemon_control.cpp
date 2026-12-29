@@ -1,8 +1,8 @@
 // core/src/daemon_control.cpp
 #include "bettercpu/daemon_control.hpp"
 
-#include <csignal>
 #include <cstdio>
+#include <csignal>
 #include <fstream>
 #include <unistd.h>
 
@@ -16,9 +16,7 @@ constexpr int kPollSliceMs = 100;
 }
 
 
-DaemonControl::DaemonControl(std::string pid_file_path)
-    : pid_file_path_(std::move(pid_file_path)) {
-}
+DaemonControl::DaemonControl(std::string pid_file_path): pid_file_path_(std::move(pid_file_path)) {}
 
 
 pid_t DaemonControl::read_pid() const {
@@ -31,6 +29,7 @@ pid_t DaemonControl::read_pid() const {
     pid_t pid = -1;
     file >> pid;
 
+
     return pid;
 }
 
@@ -41,6 +40,7 @@ bool DaemonControl::is_running() const {
     if (pid <= 0) {
         return false;
     }
+
 
     return kill(pid, 0) == 0;
 }
@@ -54,6 +54,7 @@ bool DaemonControl::write_pid_file() const {
     }
 
     file << getpid();
+
 
     return file.good();
 }
@@ -71,6 +72,7 @@ bool DaemonControl::send_stop_signal() const {
         return false;
     }
 
+
     return kill(pid, SIGTERM) == 0;
 }
 
@@ -83,6 +85,7 @@ bool DaemonControl::wait_until_stopped(int timeout_ms) const {
 
         usleep(static_cast<useconds_t>(kPollSliceMs) * 1000);
     }
+
 
     return !is_running();
 }

@@ -10,13 +10,15 @@
 
 
 namespace bettercpu {
-SystemdPersistence::SystemdPersistence(std::string unit_file_path)
-    : unit_file_path_(std::move(unit_file_path)) {
-}
+SystemdPersistence::SystemdPersistence(std::string unit_file_path): unit_file_path_(std::move(unit_file_path)) {}
 
 
 std::string SystemdPersistence::unit_name() const {
-    return std::filesystem::path(unit_file_path_).filename().string();
+    std::filesystem::path unit_path(unit_file_path_);
+    std::filesystem::path file_name = unit_path.filename();
+
+
+    return file_name.string();
 }
 
 
@@ -57,6 +59,7 @@ bool SystemdPersistence::install_and_enable(const std::string& executable_path) 
 
     std::string enable_command = "systemctl enable " + unit_name();
 
+
     return std::system(enable_command.c_str()) == 0;
 }
 
@@ -64,12 +67,14 @@ bool SystemdPersistence::install_and_enable(const std::string& executable_path) 
 bool SystemdPersistence::start_unit() const {
     std::string start_command = "systemctl start " + unit_name();
 
+
     return std::system(start_command.c_str()) == 0;
 }
 
 
 bool SystemdPersistence::disable() const {
     std::string disable_command = "systemctl disable " + unit_name();
+
 
     return std::system(disable_command.c_str()) == 0;
 }
@@ -79,21 +84,22 @@ bool SystemdPersistence::stop_and_disable() const {
     std::string stop_command = "systemctl stop " + unit_name();
     bool stop_succeeded = std::system(stop_command.c_str()) == 0;
 
-    std::string disable_command = "systemctl disable " + unit_name();
-    bool disable_succeeded = std::system(disable_command.c_str()) == 0;
+    bool disable_succeeded = disable();
+
 
     return stop_succeeded && disable_succeeded;
 }
 
 
 bool SystemdPersistence::remove() const {
-    std::system(("systemctl disable " + unit_name()).c_str());
+    disable();
     std::error_code error_code;
     std::filesystem::remove(unit_file_path_, error_code);
 
     if (error_code) {
         return false;
     }
+
 
     return std::system("systemctl daemon-reload") == 0;
 }

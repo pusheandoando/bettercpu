@@ -28,6 +28,7 @@ public:
     uint64_t current_min_freq_khz(int cpu_id) const;
     uint64_t hardware_max_freq_khz(int cpu_id) const;
     uint64_t hardware_min_freq_khz(int cpu_id) const;
+    uint64_t sustainable_floor_khz(int cpu_id) const;
     std::optional<std::string> current_epp(int cpu_id) const;
     std::optional<int> current_energy_perf_bias(int cpu_id) const;
     bool set_governor(int cpu_id, const std::string& governor) const;

@@ -17,16 +17,21 @@ struct CpuTemperatureReading {
 };
 
 
-/*
-Only sensors that belong to the CPU package are ever considered. Discrete GPUs,
-NVMe controllers and chipset zones expose the same sysfs shape, so an allowlist
-is used instead of a denylist: a driver loaded later cannot widen it.
-*/
+struct ThermalLimits {
+    int64_t recovery_millidegrees;
+    int64_t passive_millidegrees;
+    int64_t critical_millidegrees;
+};
+
+
+// Only CPU package sensors are allowed: an allowlist cannot be widened by GPU, NVMe or chipset drivers loaded later
 class CpuThermal {
 public:
     std::optional<CpuTemperatureReading> read_package_temperature() const;
+    ThermalLimits read_limits() const;
 
 private:
+    std::optional<int64_t> read_hardware_trip_millidegrees() const;
     std::optional<CpuTemperatureReading> read_from_cpu_hwmon() const;
     std::optional<CpuTemperatureReading> read_from_cpu_thermal_zone() const;
     std::vector<std::string> list_entries(const std::string& parent_path, const std::string& prefix) const;

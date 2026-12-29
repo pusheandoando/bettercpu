@@ -14,7 +14,9 @@
 
 namespace bettercpu {
 namespace {
-constexpr double kIpcSaturationPoint = 2.0;
+constexpr double kInitialPeakIpc = 1.0;
+// Very short samples produce IPC spikes that would distort the calibration
+constexpr uint64_t kMinimumCalibrationCycles = 10000000;
 
 
 long perf_event_open(struct perf_event_attr* attr, pid_t pid, int cpu_id, int group_fd, unsigned long flags) {
@@ -28,18 +30,25 @@ int open_hardware_counter(uint64_t config, int cpu_id, int group_fd) {
     attr.type = PERF_TYPE_HARDWARE;
     attr.size = sizeof(attr);
     attr.config = config;
-    attr.disabled = group_fd == -1 ? 1 : 0;
+    attr.disabled = 0;
+
+    if (group_fd == -1) {
+        attr.disabled = 1;
+    }
+
     attr.exclude_kernel = 0;
     attr.exclude_hv = 1;
     attr.read_format = PERF_FORMAT_GROUP;
+    long file_descriptor = perf_event_open(&attr, -1, cpu_id, group_fd, 0);
 
-    return static_cast<int>(perf_event_open(&attr, -1, cpu_id, group_fd, 0));
+
+    return static_cast<int>(file_descriptor);
 }
 }
 
 
 PerformanceElasticity::PerformanceElasticity()
-    : cycles_fd_(-1), instructions_fd_(-1), stalled_cycles_backend_fd_(-1) {
+    : cycles_fd_(-1), instructions_fd_(-1), stalled_cycles_backend_fd_(-1), peak_ipc_(kInitialPeakIpc) {
 }
 
 
@@ -65,16 +74,12 @@ bool PerformanceElasticity::open_for_cpu(int cpu_id) {
         return false;
     }
 
+    // Many processors do not expose this event, so the probe keeps working with cycles and instructions alone
     stalled_cycles_backend_fd_ = open_hardware_counter(PERF_COUNT_HW_STALLED_CYCLES_BACKEND, cpu_id, cycles_fd_);
-
-    if (stalled_cycles_backend_fd_ < 0) {
-        close();
-        
-        return false;
-    }
 
     ioctl(cycles_fd_, PERF_EVENT_IOC_RESET, PERF_IOC_FLAG_GROUP);
     ioctl(cycles_fd_, PERF_EVENT_IOC_ENABLE, PERF_IOC_FLAG_GROUP);
+
 
     return true;
 }
@@ -110,22 +115,34 @@ std::optional<PerformanceCounterSample> PerformanceElasticity::read_and_reset() 
 
     ssize_t bytes_read = ::read(cycles_fd_, &buffer, sizeof(buffer));
 
-    if (bytes_read != sizeof(buffer) || buffer.count != 3) {
+    uint64_t expected_count = 2;
+
+    if (stalled_cycles_backend_fd_ != -1) {
+        expected_count = 3;
+    }
+
+    ssize_t expected_bytes = static_cast<ssize_t>((expected_count + 1) * sizeof(uint64_t));
+
+    if (bytes_read != expected_bytes || buffer.count != expected_count) {
         return std::nullopt;
     }
 
     PerformanceCounterSample sample{};
     sample.cycles = buffer.values[0];
     sample.instructions = buffer.values[1];
-    sample.stalled_cycles_backend = buffer.values[2];
+
+    if (expected_count == 3) {
+        sample.stalled_cycles_backend = buffer.values[2];
+    }
 
     ioctl(cycles_fd_, PERF_EVENT_IOC_RESET, PERF_IOC_FLAG_GROUP);
+
 
     return sample;
 }
 
 
-double PerformanceElasticity::compute_score(const PerformanceCounterSample& sample) const {
+double PerformanceElasticity::compute_score(const PerformanceCounterSample& sample) {
     if (sample.cycles == 0) {
         return 0.0;
     }
@@ -134,7 +151,12 @@ double PerformanceElasticity::compute_score(const PerformanceCounterSample& samp
     double backend_stall_ratio = static_cast<double>(sample.stalled_cycles_backend) / static_cast<double>(sample.cycles);
     backend_stall_ratio = std::clamp(backend_stall_ratio, 0.0, 1.0);
 
-    double ipc_component = std::clamp(ipc / kIpcSaturationPoint, 0.0, 1.0);
+    if (sample.cycles >= kMinimumCalibrationCycles) {
+        peak_ipc_ = std::max(peak_ipc_, ipc);
+    }
+
+    double ipc_component = std::clamp(ipc / peak_ipc_, 0.0, 1.0);
+
 
     return ipc_component * (1.0 - backend_stall_ratio);
 }

@@ -23,6 +23,7 @@ bool read_flag(const std::string& path, int& value) {
 
     file >> value;
 
+
     return !file.fail();
 }
 
@@ -36,6 +37,7 @@ bool write_flag(const std::string& path, int value) {
 
     file << value;
 
+
     return file.good();
 }
 }
@@ -43,6 +45,7 @@ bool write_flag(const std::string& path, int value) {
 
 bool TurboControl::is_supported() const {
     int value = 0;
+
 
     return read_flag(kIntelNoTurboPath, value) || read_flag(kGenericBoostPath, value);
 }
@@ -59,6 +62,7 @@ std::optional<bool> TurboControl::is_enabled() const {
         return value == 1;
     }
 
+
     return std::nullopt;
 }
 
@@ -67,12 +71,25 @@ bool TurboControl::set_enabled(bool enabled) const {
     int probe = 0;
 
     if (read_flag(kIntelNoTurboPath, probe)) {
-        return write_flag(kIntelNoTurboPath, enabled ? 0 : 1);
+        int no_turbo_value = 1;
+
+        if (enabled) {
+            no_turbo_value = 0;
+        }
+
+        return write_flag(kIntelNoTurboPath, no_turbo_value);
     }
 
     if (read_flag(kGenericBoostPath, probe)) {
-        return write_flag(kGenericBoostPath, enabled ? 1 : 0);
+        int boost_value = 0;
+
+        if (enabled) {
+            boost_value = 1;
+        }
+
+        return write_flag(kGenericBoostPath, boost_value);
     }
+
 
     return false;
 }

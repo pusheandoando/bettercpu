@@ -1,7 +1,6 @@
 // core/src/policy_engine.cpp
 #include "bettercpu/policy_engine.hpp"
 
-#include <thread>
 #include <algorithm>
 
 
@@ -10,10 +9,6 @@
 
 namespace bettercpu {
 namespace {
-constexpr int64_t kThermalPassiveMillidegrees = 85000;
-constexpr int64_t kThermalCriticalMillidegrees = 95000;
-constexpr int64_t kThermalRecoveryMillidegrees = 75000;
-constexpr uint64_t kThermalFloorPercent = 60;
 constexpr uint64_t kKyberReadLatencyNs = 2000000;
 constexpr uint64_t kKyberWriteLatencyNs = 10000000;
 constexpr double kIdleLoadThreshold = 0.03;
@@ -32,12 +27,18 @@ constexpr int kMemoryActionCooldownMs = 60000;
 constexpr int kMemoryConsumerScanLimit = 16;
 constexpr int kResponsivenessHoldMs = 4000;
 constexpr int kDeepPowerSaveIdleTicks = 8;
-constexpr int kReclaimVfsCachePressure = 150;
-constexpr int kReclaimDirtyRatio = 10;
-constexpr int kReclaimDirtyBackgroundRatio = 5;
 constexpr int64_t kIdleUnrestrictedLatencyUs = 0;
-constexpr int64_t kIdleShallowLatencyUs = 50;
-constexpr int kTickSliceMs = 100;
+constexpr int kCpuStallTriggerUs = 100000;
+constexpr int kCpuStallWindowUs = 1000000;
+constexpr int kPowerSourceCheckIntervalMs = 5000;
+constexpr uint64_t kLowAvailableMemoryPercent = 10;
+constexpr int kThermalStepDivisor = 10;
+constexpr std::array<EnergyPreference, 4> kEnergyPreferences = {
+    EnergyPreference::Performance,
+    EnergyPreference::BalancePerformance,
+    EnergyPreference::BalancePower,
+    EnergyPreference::Power,
+};
 }
 
 
@@ -87,12 +88,14 @@ void PolicyEngine::cache_energy_preference_support() {
         }
 
         std::array<std::string, 4> values;
-        values[static_cast<size_t>(EnergyPreference::Performance)] = scaling_driver_.resolve_energy_preference(core.cpu_id, EnergyPreference::Performance);
-        values[static_cast<size_t>(EnergyPreference::BalancePerformance)] = scaling_driver_.resolve_energy_preference(core.cpu_id, EnergyPreference::BalancePerformance);
-        values[static_cast<size_t>(EnergyPreference::BalancePower)] = scaling_driver_.resolve_energy_preference(core.cpu_id, EnergyPreference::BalancePower);
-        values[static_cast<size_t>(EnergyPreference::Power)] = scaling_driver_.resolve_energy_preference(core.cpu_id, EnergyPreference::Power);
+        for (EnergyPreference preference : kEnergyPreferences) {
+            size_t preference_index = static_cast<size_t>(preference);
+            values[preference_index] = scaling_driver_.resolve_energy_preference(core.cpu_id, preference);
+        }
+
         energy_preference_values_[core.cpu_id] = values;
-        energy_perf_bias_supported_[core.cpu_id] = governor_.current_energy_perf_bias(core.cpu_id).has_value();
+        std::optional<int> energy_perf_bias = governor_.current_energy_perf_bias(core.cpu_id);
+        energy_perf_bias_supported_[core.cpu_id] = energy_perf_bias.has_value();
     }
 }
 
@@ -106,24 +109,41 @@ void PolicyEngine::capture_memory_baseline() {
 }
 
 
-std::string PolicyEngine::preferred_scheduler_for_kind(DiskKind kind) const {
+std::string PolicyEngine::preferred_scheduler_for_kind(DiskKind kind, const std::vector<std::string>& available_schedulers) const {
+    std::vector<std::string> candidates;
+
     switch (kind) {
         case DiskKind::Nvme:
-            return "none";
+            candidates = {"none"};
+            break;
         case DiskKind::Hdd:
+            candidates = {"bfq", "mq-deadline"};
+            break;
         case DiskKind::SsdSata:
-            return "mq-deadline";
+            candidates = {"mq-deadline"};
+            break;
         case DiskKind::Unknown:
         default:
-            return "";
+            break;
     }
+
+    for (const auto& candidate : candidates) {
+        if (std::find(available_schedulers.begin(), available_schedulers.end(), candidate) != available_schedulers.end()) {
+            return candidate;
+        }
+    }
+
+
+    return "";
 }
 
 
 // The scheduler is a property of the device class, not of the current load. Flipping it at runtime quiesces the request queue on every change, so it is set once
 void PolicyEngine::apply_io_scheduler_policy() {
     for (const auto& device_name : io_storage_.list_block_devices()) {
-        std::string scheduler_name = preferred_scheduler_for_kind(io_storage_.detect_kind(device_name));
+        DiskKind kind = io_storage_.detect_kind(device_name);
+        std::vector<std::string> available_schedulers = io_storage_.available_schedulers(device_name);
+        std::string scheduler_name = preferred_scheduler_for_kind(kind, available_schedulers);
 
         if (scheduler_name.empty()) {
             continue;
@@ -153,13 +173,29 @@ void PolicyEngine::apply_initial_state() {
 
         uint64_t hardware_max = governor_.hardware_max_freq_khz(core.cpu_id);
         uint64_t current_max = governor_.current_max_freq_khz(core.cpu_id);
-        uint64_t reference_max = hardware_max > 0 ? hardware_max : current_max;
+        uint64_t reference_max = current_max;
+
+        if (hardware_max > 0) {
+            reference_max = hardware_max;
+        }
 
         original_max_freq_khz_[core.cpu_id] = reference_max;
         thermal_ceiling_khz_[core.cpu_id] = reference_max;
         applied_max_freq_khz_[core.cpu_id] = current_max;
         hardware_min_freq_khz_[core.cpu_id] = governor_.hardware_min_freq_khz(core.cpu_id);
+        thermal_floor_khz_[core.cpu_id] = governor_.sustainable_floor_khz(core.cpu_id);
+
+        std::optional<int64_t> shallow_latency_us = cstate_guard_.shallow_latency_limit_us(core.cpu_id);
+
+        if (shallow_latency_us.has_value()) {
+            shallow_latency_us_[core.cpu_id] = shallow_latency_us.value();
+        }
     }
+
+    thermal_limits_ = cpu_thermal_.read_limits();
+    std::optional<bool> turbo_enabled = turbo_control_.is_enabled();
+    turbo_originally_enabled_ = turbo_enabled.value_or(false);
+    cpu_stall_trigger_.open("/proc/pressure/cpu", kCpuStallTriggerUs, kCpuStallWindowUs);
 
     cache_energy_preference_support();
     apply_io_scheduler_policy();
@@ -276,6 +312,7 @@ double PolicyEngine::sample_workload_elasticity(int cpu_id) {
         return 1.0;
     }
 
+
     return probe_iterator->second->compute_score(sample.value());
 }
 
@@ -327,7 +364,12 @@ TickObservation PolicyEngine::observe() {
 
     std::optional<CpuTemperatureReading> temperature = cpu_thermal_.read_package_temperature();
     observation.has_cpu_temperature = temperature.has_value();
-    observation.cpu_temperature_millidegrees = temperature.has_value() ? temperature->millidegrees : 0;
+    observation.cpu_temperature_millidegrees = 0;
+
+    if (temperature.has_value()) {
+        observation.cpu_temperature_millidegrees = temperature->millidegrees;
+    }
+
 
     return observation;
 }
@@ -359,6 +401,7 @@ SystemActivityLevel PolicyEngine::classify_activity(const TickObservation& obser
         || observation.peak_core_usage_ratio > kCoreLightUsageThreshold) {
         return SystemActivityLevel::Light;
     }
+
 
     return SystemActivityLevel::Idle;
 }
@@ -421,7 +464,7 @@ void PolicyEngine::evaluate_thermal_policy(const TickObservation& observation) {
         }
 
         uint64_t original_max = original_iterator->second;
-        uint64_t floor_khz = (original_max * kThermalFloorPercent) / 100;
+        uint64_t floor_khz = thermal_floor_khz_[core.cpu_id];
         uint64_t hardware_min = hardware_min_freq_khz_[core.cpu_id];
 
         if (hardware_min > floor_khz) {
@@ -438,11 +481,13 @@ void PolicyEngine::evaluate_thermal_policy(const TickObservation& observation) {
             ceiling = original_max;
         }
 
-        if (temperature >= kThermalCriticalMillidegrees) {
-            ceiling -= ceiling / 10;
-        } else if (temperature >= kThermalPassiveMillidegrees) {
-            ceiling -= ceiling / 20;
-        } else if (temperature <= kThermalRecoveryMillidegrees) {
+        // The cut grows with the overshoot, so a mild excess costs little clock speed and a large one reacts hard
+        if (temperature >= thermal_limits_.passive_millidegrees) {
+            int64_t span = std::max<int64_t>(thermal_limits_.critical_millidegrees - thermal_limits_.passive_millidegrees, 1);
+            int64_t overshoot = std::clamp<int64_t>(temperature - thermal_limits_.passive_millidegrees, span / 4, span);
+            uint64_t reduction = original_max / kThermalStepDivisor * static_cast<uint64_t>(overshoot) / static_cast<uint64_t>(span);
+            ceiling -= std::min(ceiling, reduction);
+        } else if (temperature <= thermal_limits_.recovery_millidegrees) {
             ceiling += original_max / 20;
         }
 
@@ -457,9 +502,9 @@ void PolicyEngine::evaluate_thermal_policy(const TickObservation& observation) {
         thermal_ceiling_khz_[core.cpu_id] = ceiling;
     }
 
-    if (temperature >= kThermalCriticalMillidegrees) {
+    if (temperature >= thermal_limits_.critical_millidegrees) {
         set_turbo_if_changed(false);
-    } else if (temperature <= kThermalRecoveryMillidegrees) {
+    } else if (temperature <= thermal_limits_.recovery_millidegrees && turbo_originally_enabled_) {
         set_turbo_if_changed(true);
     }
 }
@@ -528,13 +573,46 @@ EnergyPreference PolicyEngine::target_preference_for_core(const CoreRuntimeSampl
         return EnergyPreference::BalancePerformance;
     }
 
+
     return EnergyPreference::BalancePower;
+}
+
+
+EnergyPreference PolicyEngine::limit_for_power_source(EnergyPreference preference, const CoreRuntimeSample& core) const {
+    if (!on_battery_) {
+        return preference;
+    }
+
+    if (preference == EnergyPreference::Performance) {
+        return EnergyPreference::BalancePerformance;
+    }
+
+    bool is_light_load = core.usage_ratio < kCoreBusyUsageThreshold;
+
+    if (preference == EnergyPreference::BalancePerformance && is_light_load && !is_responsiveness_window_active()) {
+        return EnergyPreference::BalancePower;
+    }
+
+
+    return preference;
+}
+
+
+void PolicyEngine::refresh_power_source() {
+    if (std::chrono::steady_clock::now() < power_check_deadline_) {
+        return;
+    }
+
+    on_battery_ = power_source_.is_on_battery();
+    power_check_deadline_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(kPowerSourceCheckIntervalMs);
 }
 
 
 void PolicyEngine::evaluate_energy_preference_policy(const TickObservation& observation, SystemActivityLevel activity_level) {
     for (const auto& core : observation.cores) {
-        set_energy_preference_if_changed(core.cpu_id, target_preference_for_core(core, activity_level));
+        EnergyPreference preference = target_preference_for_core(core, activity_level);
+        EnergyPreference limited_preference = limit_for_power_source(preference, core);
+        set_energy_preference_if_changed(core.cpu_id, limited_preference);
     }
 }
 
@@ -546,7 +624,13 @@ void PolicyEngine::evaluate_idle_policy(const TickObservation& observation) {
         int64_t target_latency_us = kIdleUnrestrictedLatencyUs;
 
         if (responsive || core.usage_ratio >= kCoreLightUsageThreshold) {
-            target_latency_us = kIdleShallowLatencyUs;
+            auto shallow_iterator = shallow_latency_us_.find(core.cpu_id);
+
+            if (shallow_iterator == shallow_latency_us_.end()) {
+                continue;
+            }
+
+            target_latency_us = shallow_iterator->second;
         }
 
         set_idle_latency_if_changed(core.cpu_id, target_latency_us);
@@ -559,9 +643,19 @@ void PolicyEngine::apply_memory_reclaim_settings() {
         return;
     }
 
-    mem_guard_.set_vfs_cache_pressure(kReclaimVfsCachePressure);
-    io_storage_.set_dirty_background_ratio(kReclaimDirtyBackgroundRatio);
-    io_storage_.set_dirty_ratio(kReclaimDirtyRatio);
+    // Targets are relative to the values this system was configured with, and a zero ratio means the byte based limits are in use
+    mem_guard_.set_vfs_cache_pressure(baseline_vfs_cache_pressure_ * 3 / 2);
+
+    if (baseline_dirty_background_ratio_ > 0) {
+        int reduced_background_ratio = std::max(baseline_dirty_background_ratio_ / 2, 1);
+        io_storage_.set_dirty_background_ratio(reduced_background_ratio);
+    }
+
+    if (baseline_dirty_ratio_ > 0) {
+        int reduced_ratio = std::max(baseline_dirty_ratio_ / 2, 1);
+        io_storage_.set_dirty_ratio(reduced_ratio);
+    }
+
     memory_reclaim_applied_ = true;
 }
 
@@ -572,8 +666,15 @@ void PolicyEngine::restore_memory_baseline() {
     }
 
     mem_guard_.set_vfs_cache_pressure(baseline_vfs_cache_pressure_);
-    io_storage_.set_dirty_ratio(baseline_dirty_ratio_);
-    io_storage_.set_dirty_background_ratio(baseline_dirty_background_ratio_);
+
+    if (baseline_dirty_ratio_ > 0) {
+        io_storage_.set_dirty_ratio(baseline_dirty_ratio_);
+    }
+
+    if (baseline_dirty_background_ratio_ > 0) {
+        io_storage_.set_dirty_background_ratio(baseline_dirty_background_ratio_);
+    }
+
     memory_reclaim_applied_ = false;
 }
 
@@ -616,7 +717,10 @@ void PolicyEngine::evaluate_memory_policy(const TickObservation& observation) {
     bool severe = observation.memory_pressure.avg10 >= kCriticalMemoryAvg10Threshold && observation.memory_pressure.avg60 >= kCriticalMemoryAvg60Threshold;
     bool cooldown_elapsed = std::chrono::steady_clock::now() >= memory_action_deadline_;
 
-    if (!sustained || !severe || !cooldown_elapsed) {
+    MemoryUsage usage = mem_guard_.read_memory_usage();
+    bool is_memory_exhausted = usage.available_kb * 100 < usage.total_kb * kLowAvailableMemoryPercent;
+
+    if (!sustained || !severe || !cooldown_elapsed || !is_memory_exhausted) {
         return;
     }
 
@@ -627,8 +731,9 @@ void PolicyEngine::evaluate_memory_policy(const TickObservation& observation) {
 
 
 void PolicyEngine::sleep_between_ticks(int total_ms) {
-    for (int elapsed_ms = 0; elapsed_ms < total_ms && !stop_requested_.load(); elapsed_ms += kTickSliceMs) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(kTickSliceMs));
+    // A CPU stall ends the sleep early, so reaction time does not depend on the polling interval
+    if (!stop_requested_.load()) {
+        cpu_stall_trigger_.wait(total_ms);
     }
 }
 
@@ -637,6 +742,7 @@ void PolicyEngine::tick() {
     TickObservation observation = observe();
     SystemActivityLevel activity_level = classify_activity(observation);
 
+    refresh_power_source();
     update_responsiveness_window(activity_level);
     evaluate_thermal_policy(observation);
     apply_frequency_ceilings();
@@ -644,7 +750,8 @@ void PolicyEngine::tick() {
     evaluate_idle_policy(observation);
     evaluate_memory_policy(observation);
 
-    sleep_between_ticks(compute_sleep_interval_ms(activity_level));
+    int sleep_interval_ms = compute_sleep_interval_ms(activity_level);
+    sleep_between_ticks(sleep_interval_ms);
 }
 
 

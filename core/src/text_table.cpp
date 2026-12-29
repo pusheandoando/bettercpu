@@ -21,13 +21,13 @@ std::string pad_to_width(const std::string& text, size_t width, ColumnAlignment 
         return padding + text;
     }
 
+
     return text + padding;
 }
 }
 
 
-TextTable::TextTable(std::vector<TableColumn> columns): columns_(std::move(columns)) {
-}
+TextTable::TextTable(std::vector<TableColumn> columns): columns_(std::move(columns)) {}
 
 
 void TextTable::add_row(std::vector<TableCell> cells) {
@@ -59,6 +59,7 @@ bool TextTable::has_headers() const {
         }
     }
 
+
     return false;
 }
 
@@ -80,6 +81,7 @@ std::vector<size_t> TextTable::compute_column_widths() const {
         }
     }
 
+
     return widths;
 }
 
@@ -99,7 +101,11 @@ std::string TextTable::render_data_row(const TableRow& row, const std::vector<si
 
         bool is_last_column = column_index + 1 == columns_.size();
         bool needs_padding = !is_last_column || column.alignment == ColumnAlignment::Right;
-        std::string padded = needs_padding ? pad_to_width(text, widths[column_index], column.alignment) : text;
+        std::string padded = text;
+
+        if (needs_padding) {
+            padded = pad_to_width(text, widths[column_index], column.alignment);
+        }
 
         line += std::string(column.left_gap, ' ');
 
@@ -109,6 +115,7 @@ std::string TextTable::render_data_row(const TableRow& row, const std::vector<si
             line += color + padded + CLR_RESET;
         }
     }
+
 
     return line;
 }
@@ -121,11 +128,16 @@ std::string TextTable::render_header_row(const std::vector<size_t>& widths) cons
         const TableColumn& column = columns_[column_index];
         bool is_last_column = column_index + 1 == columns_.size();
         bool needs_padding = !is_last_column || column.alignment == ColumnAlignment::Right;
-        std::string padded = needs_padding ? pad_to_width(column.header, widths[column_index], column.alignment) : column.header;
+        std::string padded = column.header;
+
+        if (needs_padding) {
+            padded = pad_to_width(column.header, widths[column_index], column.alignment);
+        }
 
         line += std::string(column.left_gap, ' ');
         line += std::string(CLR_LWHITE) + padded + CLR_RESET;
     }
+
 
     return line;
 }
@@ -139,6 +151,7 @@ std::string TextTable::render_separator_row(const std::vector<size_t>& widths) c
         line += std::string(widths[column_index], '-');
     }
 
+
     return line;
 }
 
@@ -148,24 +161,30 @@ std::vector<std::string> TextTable::render() const {
     std::vector<std::string> lines;
 
     if (has_headers()) {
-        lines.push_back(render_header_row(widths));
-        lines.push_back(render_separator_row(widths));
+        std::string header_line = render_header_row(widths);
+        std::string separator_line = render_separator_row(widths);
+        lines.push_back(std::move(header_line));
+        lines.push_back(std::move(separator_line));
     }
 
     for (const auto& row : rows_) {
+        std::string line;
+
         switch (row.kind) {
             case RowKind::Data:
-                lines.push_back(render_data_row(row, widths));
+                line = render_data_row(row, widths);
                 break;
             case RowKind::Separator:
-                lines.push_back(render_separator_row(widths));
+                line = render_separator_row(widths);
                 break;
             case RowKind::Blank:
             default:
-                lines.push_back("");
                 break;
         }
+
+        lines.push_back(std::move(line));
     }
+
 
     return lines;
 }
